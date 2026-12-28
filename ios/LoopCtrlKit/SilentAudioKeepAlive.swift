@@ -20,7 +20,8 @@ final class SilentAudioKeepAlive {
     private init() {}
 
     func start() {
-        queue.sync {
+        // Jamais depuis le fil appelant : ouvrir la session audio peut prendre du temps, et figerait l'écran
+        queue.async { [self] in
             guard player == nil else { return }
             do {
                 let session = AVAudioSession.sharedInstance()
@@ -56,7 +57,7 @@ final class SilentAudioKeepAlive {
     }
 
     func stop() {
-        queue.sync {
+        queue.async { [self] in
             player?.stop()
             player = nil
             if let observer {

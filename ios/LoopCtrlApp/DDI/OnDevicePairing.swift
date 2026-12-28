@@ -94,6 +94,7 @@ final class OnDevicePairing: ObservableObject {
         }
         self.attempt = attempt
         attempt.run()
+        loopctrlLog("Pairing: listener starting")
     }
 
     func stop() {

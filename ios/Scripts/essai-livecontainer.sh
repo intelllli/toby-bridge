@@ -42,7 +42,7 @@ ouvre() {
     borne 240 xcrun simctl launch --console-pty "$SIM" "$LC" -selected "$1.app" -selectedContainer "$2" -AppleLanguages "(fr)" -AppleLocale fr_FR > "$OUT/lc-$1.txt" 2>&1 &
 }
 vivant() { borne 20 xcrun simctl spawn "$SIM" launchctl list | grep "$LC" > /dev/null; }
-photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
+photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1; "$LIRE" "$OUT/$1.png"; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
 
 installe "$ANCIEN" com.intelli.ancien 11111111-1111-4111-8111-111111111111
 ouvre com.intelli.ancien 11111111-1111-4111-8111-111111111111

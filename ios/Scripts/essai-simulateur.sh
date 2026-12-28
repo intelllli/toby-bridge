@@ -20,6 +20,8 @@ APP="build-sim/Build/Products/Debug-iphonesimulator/LoopCtrl.app"
 /usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers" "$APP/Info.plist"
 codesign --force --deep --sign - "$APP" 2>/dev/null
 
+export LIRE="$(mktemp -d)/lire"; swiftc -suppress-warnings Scripts/lire-ecran.swift -o "$LIRE" || LIRE=true
+
 RUNTIME="$(xcrun simctl list runtimes | awk '/iOS 27/ {print $NF}' | tail -1)"
 TYPE="$(xcrun simctl list devicetypes | grep -Eo 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[5-8](-Pro)?\b' | tail -1)"
 dit "Simulateur $TYPE, $RUNTIME"
@@ -28,7 +30,7 @@ borne 60 xcrun simctl boot "$SIM"; borne 240 xcrun simctl bootstatus "$SIM" > /d
 
 vivant() { borne 20 xcrun simctl spawn "$SIM" launchctl list | grep "$1" > /dev/null; }
 lance() { borne 15 xcrun simctl terminate "$SIM" "$ID" 2>/dev/null; borne 40 xcrun simctl launch "$SIM" "$ID" -AppleLanguages "(fr)" -AppleLocale fr_FR "$@" > /dev/null; }
-photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
+photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1; "$LIRE" "$OUT/$1.png"; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
 journaux() { borne 20 cat "$(xcrun simctl get_app_container "$SIM" "$ID" data)"/Library/Logs/LoopCtrl/*.log; }
 
 dit "L'ancien code ferme-t-il l'app ?"
