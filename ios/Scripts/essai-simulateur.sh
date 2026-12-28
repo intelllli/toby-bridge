@@ -22,8 +22,15 @@ codesign --force --deep --sign - "$APP" 2>/dev/null
 
 export LIRE="$(mktemp -d)/lire"; swiftc -suppress-warnings Scripts/lire-ecran.swift -o "$LIRE" || LIRE=true
 
-RUNTIME="$(xcrun simctl list runtimes | awk '/iOS 27/ {print $NF}' | tail -1)"
-TYPE="$(xcrun simctl list devicetypes | grep -Eo 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[5-8](-Pro)?\b' | tail -1)"
+# Certaines machines ont un iOS réservé à un modèle : on prend un couple que le simulateur accepte
+read -r TYPE RUNTIME <<< "$(xcrun simctl list runtimes -j | python3 -c '
+import json, sys
+best = None
+for r in json.load(sys.stdin)["runtimes"]:
+    if not r.get("isAvailable") or not r["version"].startswith("27"): continue
+    phones = [t["identifier"] for t in r.get("supportedDeviceTypes", []) if t.get("productFamily") == "iPhone"]
+    if phones: best = (phones[len(phones) // 2], r["identifier"])
+print(*(best or ("", "")))')"
 dit "Simulateur $TYPE, $RUNTIME"
 SIM="$(xcrun simctl create Toby "$TYPE" "$RUNTIME")" || exit 1
 borne 60 xcrun simctl boot "$SIM"; borne 240 xcrun simctl bootstatus "$SIM" > /dev/null
