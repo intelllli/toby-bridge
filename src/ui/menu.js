@@ -1,0 +1,3 @@
+let items=[...document.querySelectorAll('.i')];for(const b of items){b.onclick=()=>toby.call('menu',b.dataset.c);b.onmouseenter=()=>b.focus();}
+addEventListener('keydown',(e)=>{items=items.filter((b)=>b.isConnected);const i=items.indexOf(document.activeElement);if(e.key==='ArrowDown')items[(i+1)%items.length].focus();else if(e.key==='ArrowUp')items[(i-1+items.length)%items.length].focus();else if(e.key==='Escape')toby.call('win','close');});
+toby.call('state').then((s)=>{if(!s.web)document.querySelector('[data-c=browser]').remove();if(s.paused){document.getElementById('pi').src='img/play.png';document.getElementById('pt').textContent='Réveiller Toby';}});

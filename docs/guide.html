@@ -1,0 +1,33 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Toby Bridge : installation et guide pour Muse</title><style>
+@font-face{font-family:N;src:url(nunito-latin-400-normal.woff2)}@font-face{font-family:N;font-weight:700;src:url(nunito-latin-700-normal.woff2)}@font-face{font-family:N;font-weight:900;src:url(nunito-latin-900-normal.woff2)}@font-face{font-family:P;src:url(../src/ui/fonts/toby98-bold.woff2)}
+@page{size:A4;margin:0}*{box-sizing:border-box}html{-webkit-print-color-adjust:exact}
+body{margin:0;width:210mm;height:297mm;font:10.6pt/1.36 N,sans-serif;color:#4a2f27;background:#fff7ea;display:flex;flex-direction:column;overflow:hidden}
+p,h1,h2,ol,ul{margin:0}a{color:inherit;text-decoration:underline;text-decoration-color:#e0a05c;text-underline-offset:2px}b{font-weight:700;color:#3a231c}
+header{background:#e6a661;color:#3a231c;padding:8mm 12mm 0 14mm;display:flex;gap:9mm;height:68mm;border-bottom:1.6mm solid #40887a}
+header .t{flex:1}h1{font:900 31pt/1.02 N;letter-spacing:-.02em}header p.s{font-size:12.6pt;line-height:1.32;margin-top:2.4mm;max-width:112mm}
+.say{margin-top:4.6mm;background:#fff7ea;border-radius:3mm;padding:2.6mm 4.4mm;display:inline-block;font-size:11pt}.say b{color:#2f6b5f}
+header img{height:55mm;align-self:flex-end;margin-bottom:-1mm}
+main{flex:1;padding:6.2mm 14mm 0;display:flex;flex-direction:column;gap:5mm}
+.steps{display:grid;grid-template-columns:1fr 1fr;gap:4.6mm 9mm}.st{display:grid;grid-template-columns:9mm 1fr;column-gap:3mm}
+.st>i{font:normal 26pt/8.4mm P;color:#40887a}h2{font:900 13pt/1.15 N;color:#3a231c;margin-bottom:1mm}.st ul{padding-left:4mm;margin-top:.8mm}.st li{margin-top:.5mm}.st li::marker{color:#e0a05c}
+kbd{line-height:1.25!important;display:inline-block;font:700 9.6pt N;background:#ffe3ba;border:.25mm solid #dba062;border-radius:1mm;padding:0 1.3mm;white-space:nowrap}
+.muse{background:#2f6b5f;color:#f2fbf8;border-radius:4mm;padding:4.6mm 6mm 4.8mm}.muse b{color:#fff}.muse h2{color:#fff;font-size:14pt}.muse>p{color:#d5ebe5}.muse ol{padding-left:5mm;margin-top:1.6mm}.muse li{margin-top:.9mm}.muse li::marker{font-weight:900;color:#f4c776}
+code{font:9.2pt/1.3 "DejaVu Sans Mono",monospace;letter-spacing:-.02em}.muse code{color:#ffe2b0}
+footer{padding:4.4mm 14mm 6mm;display:grid;grid-template-columns:1fr 1fr 1fr;gap:7mm;font-size:9.9pt;line-height:1.34}footer h2{font-size:11pt}
+</style></head><body>
+<header><div class="t"><h1>Toby travaille.<br>Toi aussi.</h1><p class="s">Relie ton Muse à ton ordinateur : il utilise tes apps en arrière-plan, sans toucher à ta souris ni à ta fenêtre.</p><p class="say">Le plus simple : <b>envoie ce PDF à ton Muse</b><br>et dis-lui « Installe Toby avec moi ».</p></div><img src="toby.png" alt="Toby, un chiot au collier vert"></header>
+<main><section class="steps">
+<div class="st"><i>1</i><div><h2>Installe l'app</h2><p>Télécharge-la ici :<br><a style="white-space:nowrap" href="https://__REPO__/releases/latest"><b>__REPO__/releases</b></a></p><ul><li><b>Windows</b> : fichier <b>.exe</b>. Si un écran bleu apparaît : Informations complémentaires, puis Exécuter quand même.</li><li><b>Mac</b> : <b>arm64</b> pour une puce M, <b>x64</b> pour Intel. Au premier lancement : Réglages Système, Confidentialité et sécurité, Ouvrir quand même.</li></ul></div></div>
+<div class="st"><i>2</i><div><h2>Crée ton relais privé</h2><p>L'assistant s'ouvre tout seul. C'est gratuit, avec un compte Cloudflare.</p><ul><li>Clique <kbd>Obtenir ma clé</kbd> et connecte-toi.</li><li>Sur la page : <b>Continuer</b>, puis <b>Créer</b>. Copie la clé.</li><li>Colle-la dans Toby, puis <kbd>Créer mon relais</kbd></li></ul></div></div>
+<div class="st"><i>3</i><div><h2>Présente Toby à Muse</h2><ul><li><kbd>Copier le message</kbd> : colle-le dans une discussion avec Muse.</li><li>Muse ouvre sa fenêtre sécurisée : <kbd>Copier le jeton</kbd>, puis colle-le <b>dans cette fenêtre</b>, jamais dans la discussion.</li></ul></div></div>
+<div class="st"><i>4</i><div><h2>Essaie</h2><p>« Ouvre le bloc-notes et écris Bonjour Toby, sans passer devant ce que je fais. »</p><p style="margin-top:1mm">Un souci ? Onglet <b>Diagnostic</b>, puis <kbd>Lancer le test</kbd></p></div></div>
+</section>
+<section class="muse"><h2>Muse, cette partie est pour toi</h2><p>Accompagne la personne qui t'envoie ce guide, une étape à la fois, et attends sa réponse avant la suivante.</p><ol>
+<li>Demande si elle a <b>Windows</b>, un <b>Mac à puce M</b> ou un <b>Mac Intel</b>. Donne le lien et le bon fichier.</li>
+<li>Guide-la dans l'assistant. <b>Ne demande jamais</b> la clé Cloudflare ni le jeton dans la discussion : elle les colle elle-même.</li>
+<li>Quand elle colle le message de Toby, crée un <b>connecteur personnalisé</b> « Toby Bridge » : serveur MCP, Streamable HTTP, adresse du relais suivie de <code>/mcp</code>, en-tête <code>Authorization: Bearer</code>. Fais saisir le jeton dans ta fenêtre sécurisée.</li>
+<li>Appelle <code>health</code>. <code>offline</code> : l'app est fermée ou l'ordinateur dort. <code>paused</code> : la personne a tout arrêté.</li>
+<li>Pour agir, regroupe tout dans un seul appel <code>do</code> :<br><code>{"steps":[{"open":"Notepad"},{"type":"Bonjour Toby"},{"read":true}]}</code><br>Fichier ou GIF : <code>attach_file</code>. Message Teams : <code>template_teams_message</code>. Web : ton propre navigateur.</li>
+<li>Demande son accord avant d'envoyer un message, de supprimer ou de payer. Une action <code>refused</code> ne se contourne pas.</li></ol></section></main>
+<footer><div><h2>Tout arrêter</h2><p><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Espace</kbd></p><p style="margin-top:1mm">Sur Mac : <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Espace</kbd></p></div><div><h2>Garde ton jeton secret</h2><p>Il ouvre ton ordinateur. En cas de doute : onglet Relais, Nouveau jeton.</p></div><div><h2>Ordinateur du travail ?</h2><p>Demande d'abord l'accord de ton service informatique.</p></div></footer>
+</body></html>

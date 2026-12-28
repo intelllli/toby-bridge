@@ -1,0 +1,3 @@
+for(const b of document.querySelectorAll('[data-n]'))b.onclick=()=>toby.call('nav',b.dataset.n);
+const go=()=>{toby.call('nav','go',$('#u').value);$('#u').blur();};$('#go').onclick=go;$('#u').onkeydown=(e)=>{if(e.key==='Enter')go();};$('#u').onfocus=()=>$('#u').select();
+toby.on('nav',(n)=>{if(document.activeElement!==$('#u'))$('#u').value=n.url==='about:blank'?'':n.url;$('#ti').textContent=(n.title&&n.title!=='about:blank'?n.title+' - ':'')+'Navigateur de Toby';$('#st').textContent=n.loading?'Ouverture de la page…':'Terminé';$('[data-n=back]').disabled=!n.back;$('[data-n=forward]').disabled=!n.forward;});

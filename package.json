@@ -1,0 +1,101 @@
+{
+  "name": "toby-bridge",
+  "version": "3.1.0",
+  "description": "Toby Bridge relie ton agent IA à ton ordinateur : il agit en arrière-plan pendant que tu travailles.",
+  "author": "Nils",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "engine": "bash engine/build.sh",
+    "test": "node test/unit.test.cjs",
+    "dist": "electron-builder --win nsis",
+    "engine:mac": "bash engine/mac/build.sh",
+    "dist:mac": "npm run engine:mac && electron-builder --mac",
+    "test:real": "node test/real.test.cjs",
+    "dist:mac-linux": "bash engine/mac/build.sh && node build/make-mac.cjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.intelli.toby-bridge",
+    "productName": "Toby Bridge",
+    "files": [
+      "src/**",
+      "relay/src/index.js",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "electronLanguages": [
+      "fr",
+      "en-US"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": false,
+      "extraResources": [
+        {
+          "from": "resources/toby-engine.exe",
+          "to": "toby-engine.exe"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Toby Bridge",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "language": "1036",
+      "installerLanguages": [
+        "fr_FR"
+      ],
+      "artifactName": "Toby-Bridge-Setup-${version}.${ext}",
+      "packElevateHelper": false,
+      "guid": "70cf8b86-6f82-51e7-927c-70f25e8a97c2"
+    },
+    "publish": null,
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "minimumSystemVersion": "12.0",
+      "artifactName": "Toby-Bridge-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "LSUIElement": true
+      },
+      "extraResources": [
+        {
+          "from": "resources/toby-engine-mac",
+          "to": "toby-engine-mac"
+        }
+      ]
+    }
+  }
+}

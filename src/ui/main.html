@@ -1,0 +1,42 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'"><title>Toby Bridge</title><link rel="stylesheet" href="98.css">
+<style>
+[hidden]{display:none!important}#acc{gap:7px;padding:10px 12px}
+.hero{display:flex;gap:14px;align-items:center}.hero .face{flex:none;width:112px;height:104px;background:var(--teal);box-shadow:var(--in);display:grid;place-items:center}
+.hero h1{margin:0 0 4px;font-size:26px;line-height:28px;font-weight:700}.kv{display:grid;grid-template-columns:92px 1fr;gap:3px 6px}
+#log{flex:1;overflow-y:scroll;min-height:0}#log td:nth-child(4),#log th:nth-child(4){text-align:right}
+#test{flex:1;overflow-y:auto;min-height:0}.err{color:#c00000}.sel .err{color:#fff}
+</style></head><body><div class="win">
+<div class="title"><img src="img/toby-16.png" width="16" height="16" alt=""><b>Toby Bridge</b><button data-w="min" aria-label="Réduire" tabindex="-1"></button><button data-w="close" aria-label="Fermer" tabindex="-1"></button></div>
+<div class="tabs" role="tablist">
+<button class="tab" role="tab" aria-selected="true" data-p="gen">Général</button><button class="tab" role="tab" aria-selected="false" data-p="act">Activité</button><button class="tab" role="tab" aria-selected="false" data-p="acc">Accès</button><button class="tab" role="tab" aria-selected="false" data-p="rel">Relais</button><button class="tab" role="tab" aria-selected="false" data-p="dia">Diagnostic</button></div>
+<section class="page on" id="gen">
+<div class="hero"><div class="face"><img src="img/toby-32.png" width="96" height="96" alt="Toby"></div><div class="grow"><h1>Toby <span id="mood">écoute</span></h1><div class="kv"><span>Liaison :</span><span id="k-rel"></span><span>Moteur :</span><span id="k-eng"></span><span>Actions :</span><span id="k-act"></span><span>Devant toi :</span><span id="k-front"></span></div></div></div>
+<fieldset><legend>Contrôle</legend><div class="row"><button id="pause" style="width:150px"></button><span id="hot" class="grow"></span></div></fieldset>
+<fieldset><legend>Démarrage</legend>
+<label class="opt"><input type="checkbox" data-k="autostart"><span>Lancer Toby au démarrage de l'ordinateur</span></label>
+<label class="opt"><input type="checkbox" data-k="startMinimized"><span>Démarrer discrètement à côté de l'horloge</span></label>
+<label class="opt"><input type="checkbox" data-k="overlay"><span>Montrer le curseur de Toby quand il agit</span></label></fieldset>
+<div class="row" id="webrow" hidden><button id="web" style="width:150px">Navigateur de Toby</button><span class="grow">Ouvre-le pour connecter Toby à tes sites.</span></div>
+</section>
+<section class="page" id="act"><div class="sunk" id="log"><table><colgroup><col style="width:66px"><col style="width:104px"><col><col style="width:66px"></colgroup><thead><tr><th>Heure</th><th>Outil</th><th>Action</th><th>Durée</th></tr></thead><tbody></tbody></table></div>
+<div class="sunk" id="detail" style="height:38px;padding:3px 6px;background:var(--face);overflow:hidden">Clique une ligne pour voir le détail.</div>
+<div class="row end"><button id="file">Journal complet</button><button id="clear">Vider</button></div></section>
+<section class="page" id="acc">
+<fieldset><legend>Ce que Toby peut faire</legend>
+<label class="opt"><input type="radio" name="mode" value="complet"><span><b>Tout l'ordinateur</b><small>Toutes les apps, le terminal et les fichiers, avec tes droits (jamais administrateur).</small></span></label>
+<label class="opt"><input type="radio" name="mode" value="liste"><span><b>Liste blanche</b><small>Quelques commandes et apps choisies, dans ton dossier utilisateur.</small></span></label></fieldset>
+<fieldset><legend>Garde-fous</legend>
+<label class="opt"><input type="checkbox" data-k="askRisky"><span>Me demander avant une action risquée<small>Supprimer, installer, éteindre, toucher au registre…</small></span></label>
+<label class="opt"><input type="checkbox" data-k="flash"><span>Bascule éclair en dernier recours<small>Si une app refuse l'écriture invisible : 0,1 s devant, quand tu ne tapes pas.</small></span></label></fieldset>
+<fieldset><legend>Option</legend><label class="opt"><input type="checkbox" data-k="web"><span>Ajouter un navigateur caché réservé à Toby<small>Inutile si Toby utilise déjà le tien avec son extension.</small></span></label></fieldset>
+<div class="row"><img src="img/warn.png" width="32" height="32" alt=""><span>Mots de passe enregistrés et antivirus : Toby demande toujours, même si les garde-fous sont décochés.</span></div>
+</section>
+<section class="page" id="rel">
+<fieldset><legend>Adresse du relais</legend><div class="row"><input type="text" id="url" spellcheck="false" class="grow"><button id="apply">Appliquer</button></div><p id="relmsg" style="margin:8px 0 0"></p></fieldset>
+<fieldset><legend>Jeton secret</legend><div class="row"><img src="img/key.png" width="32" height="32" alt=""><span class="grow">Il donne accès à cet ordinateur : colle-le uniquement dans la fenêtre sécurisée de Muse. Effacé du presse-papiers après 90 s.</span></div>
+<div class="row" style="margin-top:10px"><button id="copy" style="width:130px">Copier le jeton</button><button id="regen" style="width:130px">Nouveau jeton…</button><span id="tokmsg"></span></div></fieldset>
+<fieldset><legend>Assistant</legend><div class="row"><img src="img/tray-32.png" width="32" height="32" alt=""><span class="grow">Crée ton relais gratuit et connecte ton Muse, étape par étape.</span><button id="wiz" class="def" style="width:130px">Lancer…</button></div></fieldset>
+</section>
+<section class="page" id="dia"><div>Toby pilote une petite fenêtre témoin cachée derrière les tiennes et vérifie chaque résultat, sur cet ordinateur.</div><div class="sunk" id="test"><table><colgroup><col style="width:28px"><col style="width:178px"><col><col style="width:62px"></colgroup><tbody></tbody></table></div><div class="bar"><i id="prog"></i></div><div class="row"><span class="grow" id="testmsg"></span><button id="run" style="width:130px">Lancer le test</button></div></section>
+<div class="status"><span class="grow" id="s1"></span><span id="s2" style="width:120px"></span><span id="s3" style="width:62px"></span></div>
+</div><script src="glyphs.js"></script><script src="main-ui.js"></script></body></html>

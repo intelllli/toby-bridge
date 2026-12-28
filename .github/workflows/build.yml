@@ -1,0 +1,51 @@
+name: Toby Bridge
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install
+      - run: npm test
+      - name: Autotest sur un vrai Windows
+        run: npm run test:real
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*.exe }
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install
+      - run: npm test
+      - name: Compiler le moteur avec le SDK Apple
+        run: npm run engine:mac
+      - name: Autotest sur un vrai Mac
+        run: npm run test:real
+        continue-on-error: true
+      - run: npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: dist/*.dmg }
+  publier:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: paquets, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" paquets/* docs/Guide-Toby-Bridge.pdf --title "Toby Bridge ${GITHUB_REF_NAME#v}" --notes "Windows : .exe. Mac récent (puce M) : arm64. Mac Intel : x64. Le guide PDF peut être envoyé tel quel à ton Muse."
+        env:
+          GH_TOKEN: ${{ github.token }}

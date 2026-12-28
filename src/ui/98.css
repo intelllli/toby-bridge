@@ -1,0 +1,59 @@
+/* Toby 98 : habillage écrit pour Toby Bridge, police pixel avec accents français */
+@font-face{font-family:"Toby Sans 98";src:url(fonts/toby98.woff2)}
+@font-face{font-family:"Toby Sans 98";font-weight:700;src:url(fonts/toby98-bold.woff2)}
+:root{--face:#c0c0c0;--hi:#fff;--lt:#dfdfdf;--sh:#808080;--dk:#000;--navy:#000080;--teal:#008080;
+--out:inset -1px -1px var(--dk),inset 1px 1px var(--hi),inset -2px -2px var(--sh),inset 2px 2px var(--lt);
+--in:inset -1px -1px var(--hi),inset 1px 1px var(--sh),inset -2px -2px var(--lt),inset 2px 2px var(--dk);
+--thin:inset -1px -1px var(--hi),inset 1px 1px var(--sh)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font:13px/16px "Toby Sans 98","Microsoft Sans Serif",Tahoma,sans-serif;color:#000;background:var(--face);user-select:none;cursor:default}
+img{image-rendering:pixelated;display:block}
+.win{height:100%;padding:4px;background:var(--face);box-shadow:inset -1px -1px var(--dk),inset 1px 1px var(--lt),inset -2px -2px var(--sh),inset 2px 2px var(--hi);display:flex;flex-direction:column}
+.title{flex:none;height:22px;padding:0 3px;display:flex;align-items:center;gap:4px;color:#fff;font-weight:700;background:linear-gradient(90deg,#000080,#1084d0);-webkit-app-region:drag}
+.title.off{background:linear-gradient(90deg,#808080,#b5b5b5);color:#d8d8d8}
+.title b{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.title button{-webkit-app-region:no-drag;min-width:0;width:18px;height:16px;padding:0;margin:0;display:grid;place-items:center}
+.title button+button{margin-left:2px}.title .min{margin:0}
+button{font:inherit;color:inherit;min-width:84px;height:25px;padding:0 10px;border:0;border-radius:0;background:var(--face);box-shadow:var(--out);cursor:default}
+button:active:not(:disabled),button.down{box-shadow:var(--in);padding:1px 9px 0 11px}
+.title button:active{padding:1px 0 0 1px}
+button:focus{outline:0}button:focus-visible{outline:1px dotted #000;outline-offset:-5px}
+button.def{outline:1px solid #000}button.def:focus-visible{outline:1px solid #000;box-shadow:var(--out),inset 0 0 0 5px var(--face),inset 0 0 0 6px #555}
+button:disabled{color:var(--sh);text-shadow:1px 1px #fff}
+.menubar{flex:none;height:20px;display:flex;padding:1px 0}
+.menubar span{padding:1px 7px}.menubar u,.tab u{text-underline-offset:1px}
+.menubar span:hover{box-shadow:inset -1px -1px var(--sh),inset 1px 1px #fff}
+.tabs{display:flex;margin:8px 6px 0;position:relative;z-index:1}
+.tab{min-width:0;height:22px;padding:0 10px;background:var(--face);box-shadow:inset 1px 0 #fff,inset 0 1px #fff,inset 2px 0 var(--lt),inset 0 2px var(--lt),inset -1px 0 #000,inset -2px 0 var(--sh);clip-path:polygon(0 2px,2px 0,calc(100% - 2px) 0,100% 2px,100% 100%,0 100%);margin-top:2px}
+.tab:active{padding:0 10px;box-shadow:inset 1px 0 #fff,inset 0 1px #fff,inset 2px 0 var(--lt),inset 0 2px var(--lt),inset -1px 0 #000,inset -2px 0 var(--sh)}
+.tab[aria-selected=true]{height:26px;margin:0 -2px -2px;padding:0 12px 2px;z-index:2;position:relative}
+.page{flex:1;min-height:0;margin:0 6px;padding:12px;box-shadow:var(--out);display:none;flex-direction:column;gap:10px}
+.page.on{display:flex}
+fieldset{margin:0;padding:8px 12px 10px;border:1px solid var(--sh);box-shadow:1px 1px #fff,inset 1px 1px #fff;min-width:0}
+legend{padding:0 4px;margin-left:-4px}
+input[type=text]{font:inherit;width:100%;height:23px;padding:0 5px;border:0;border-radius:0;background:#fff;box-shadow:var(--in);outline:0;user-select:text;cursor:text}
+label.opt{display:flex;gap:7px;padding:2px 0;align-items:flex-start}
+label.opt small{display:block;font-size:13px;color:#444}
+input[type=checkbox],input[type=radio]{appearance:none;flex:none;width:13px;height:13px;margin:2px 0 0;background:#fff;box-shadow:var(--in);position:relative;outline:0}
+input[type=checkbox]:checked::after{content:"";position:absolute;inset:3px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7' shape-rendering='crispEdges'%3E%3Cpath d='M0 2h1v3H0zM1 3h1v3H1zM2 4h1v3H2zM3 3h1v3H3zM4 2h1v3H4zM5 1h1v3H5zM6 0h1v3H6z'/%3E%3C/svg%3E")}
+input[type=radio]{border-radius:50%;box-shadow:inset 1px 1px var(--sh),inset -1px -1px #fff,inset 2px 2px #000,inset -2px -2px var(--lt)}
+input[type=radio]:checked::after{content:"";position:absolute;inset:4px;background:#000;border-radius:1px}
+input:focus-visible~span b,input:focus-visible~span:not(:has(b)){outline:1px dotted #000}
+.sunk{background:#fff;box-shadow:var(--in);padding:2px}
+.status{flex:none;display:flex;gap:2px;margin-top:4px;height:21px}
+.status span{box-shadow:var(--thin);padding:2px 6px;white-space:nowrap;overflow:hidden}
+.status .grow{flex:1}
+.row{display:flex;gap:8px;align-items:center}.end{justify-content:flex-end}.grow{flex:1;min-width:0}
+.led{display:inline-block;width:9px;height:9px;background:#800000;box-shadow:inset -1px -1px #400000,inset 1px 1px #ff8080;margin-right:6px;vertical-align:-1px}
+.led.on{background:#0c0;box-shadow:inset -1px -1px #060,inset 1px 1px #bfb}.led.warn{background:#fc0;box-shadow:inset -1px -1px #860,inset 1px 1px #ffc}
+table{border-collapse:collapse;width:100%;table-layout:fixed}
+th{position:sticky;top:0;font-weight:400;text-align:left;height:19px;padding:0 6px;background:var(--face);box-shadow:var(--out)}
+td{height:17px;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+tr.sel td{background:var(--navy);color:#fff}
+::-webkit-scrollbar{width:16px;height:16px}
+::-webkit-scrollbar-track{background:conic-gradient(#fff 25%,#c0c0c0 0 50%,#fff 0 75%,#c0c0c0 0) 0 0/2px 2px}
+::-webkit-scrollbar-thumb,::-webkit-scrollbar-button:single-button{background-color:var(--face);box-shadow:var(--out)}
+::-webkit-scrollbar-button:single-button{display:block;width:16px;height:16px;background-repeat:no-repeat;background-position:center}
+::-webkit-scrollbar-button:single-button:vertical:decrement{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='4' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h1v1H3zM2 1h3v1H2zM1 2h5v1H1zM0 3h7v1H0z'/%3E%3C/svg%3E")}
+::-webkit-scrollbar-button:single-button:vertical:increment{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='4' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E")}
+.bar{height:20px;padding:3px;box-shadow:var(--in);background:#fff}.bar i{display:block;height:100%;width:0;background:repeating-linear-gradient(90deg,var(--navy) 0 9px,#fff 9px 11px)}

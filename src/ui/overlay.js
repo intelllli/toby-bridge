@@ -1,0 +1,2 @@
+const c=document.getElementById('c'),t=document.getElementById('t'),l=document.getElementById('l');let h,first=true;
+toby.on('cursor',(d)=>{l.textContent='Toby : '+(d.label||'action');c.classList.toggle('go',!first);first=false;c.style.transform=`translate(${Math.round(d.x)}px,${Math.round(d.y)}px)`;t.style.left=d.x>innerWidth-160?'-120px':'18px';t.style.top=d.y>innerHeight-60?'-30px':'24px';c.classList.add('on');c.classList.remove('hit');void c.offsetWidth;c.classList.add('hit');clearTimeout(h);h=setTimeout(()=>{c.classList.remove('on');first=true;},2200);});
