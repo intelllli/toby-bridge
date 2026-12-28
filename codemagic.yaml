@@ -51,6 +51,40 @@ workflows:
       - captures/*.png
       - captures/*.txt
       - build.log
+  essai:
+    name: Essai LiveContainer
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    working_directory: ios
+    environment:
+      xcode: 27.2
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        SEUL_LIVECONTAINER: "1"
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/ios/Frameworks
+    scripts:
+      - name: Installer les outils
+        script: |
+          set -e
+          command -v xcodegen || brew install xcodegen
+          if ! command -v rustup; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          . "$HOME/.cargo/env" 2>/dev/null || true
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          printf 'DEVELOPMENT_TEAM =\n' > Config/Local.xcconfig
+      - name: Préparer le projet
+        script: |
+          . "$HOME/.cargo/env" 2>/dev/null || true
+          make Frameworks/IDevice.xcframework LoopCtrl.xcodeproj/project.pbxproj > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          ./Scripts/stamp-build.sh
+      - name: Essai dans LiveContainer
+        script: perl -e 'alarm 1200; exec @ARGV' Scripts/essai-simulateur.sh "$PWD/captures" < /dev/null
+    artifacts:
+      - captures/*.png
+      - captures/*.txt
   mac:
     name: Toby Mac (DMG)
     instance_type: mac_mini_m2

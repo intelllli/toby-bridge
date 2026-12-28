@@ -1,7 +1,7 @@
 #!/bin/bash
 # Lance Toby sur le simulateur comme SideStore l'installe (identifiant modifié à la signature)
 # et vérifie que l'appairage, le port changeant et le rapport de fermeture tiennent.
-# Usage : Scripts/essai-simulateur.sh DOSSIER_CAPTURES
+# Usage : Scripts/essai-simulateur.sh DOSSIER_CAPTURES (SEUL_LIVECONTAINER=1 pour cette partie seulement)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; OUT="$1"; mkdir -p "$OUT"; cd "$ROOT"
 ID="com.intelli.toby.ABCDE12345"; RATES=0
@@ -37,7 +37,7 @@ borne 60 xcrun simctl boot "$SIM"; borne 240 xcrun simctl bootstatus "$SIM" > /d
 
 vivant() { borne 20 xcrun simctl spawn "$SIM" launchctl list | grep "$1" > /dev/null; }
 lance() { borne 15 xcrun simctl terminate "$SIM" "$ID" 2>/dev/null; borne 40 xcrun simctl launch "$SIM" "$ID" -AppleLanguages "(fr)" -AppleLocale fr_FR "$@" > /dev/null; }
-photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > "$OUT/photo.txt" 2>&1 || tail -2 "$OUT/photo.txt"; "$LIRE" "$OUT/$1.png"; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
+photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > "$OUT/photo.txt" 2>&1 || borne 20 xcrun simctl io "$SIM" screenshot --type=png --display=1 "$OUT/$1.png" > "$OUT/photo.txt" 2>&1 || tail -2 "$OUT/photo.txt"; "$LIRE" "$OUT/$1.png"; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
 journaux() { borne 20 cat "$(xcrun simctl get_app_container "$SIM" "$ID" data)"/Library/Logs/LoopCtrl/*.log; }
 
 dit "L'ancien code ferme-t-il l'app ?"
@@ -72,6 +72,7 @@ else echo "(ancien code : jamais démarré, essai non concluant)"; tail -3 "$OUT
 kill $ANCIEN 2>/dev/null; xcrun simctl uninstall "$SIM" com.intelli.ancien.ABCDE12345
 
 xcrun simctl install "$SIM" "$APP"
+if [ -z "${SEUL_LIVECONTAINER:-}" ]; then
 dit "Écrans"
 lance; attends 90 eval 'journaux | grep "App launched"'; sleep 4; photo 1-accueil; vivant "$ID"; verdict "accueil" $?
 lance -TobyEssai preparation; sleep 5; photo 2-preparation
@@ -105,6 +106,7 @@ head -c 300 "$(xcrun simctl get_app_container "$SIM" "$ID" data)/Library/toby-cr
 vivant "$ID"; verdict "redémarre après une fermeture brutale" $?
 ls -t ~/Library/Logs/DiagnosticReports/LoopCtrl*.ips 2>/dev/null | head -3
 
+fi
 dit "Dans LiveContainer"
 Scripts/essai-livecontainer.sh "$SIM" "$OUT" "$APP" "$TMP/Ancien.app"; RATES=$((RATES + $?))
 borne 30 xcrun simctl shutdown "$SIM"
