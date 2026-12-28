@@ -1,0 +1,93 @@
+#!/bin/bash
+# Lance Toby sur le simulateur comme SideStore l'installe (identifiant modifié à la signature)
+# et vérifie que l'appairage, le port changeant et le rapport de fermeture tiennent.
+# Usage : Scripts/essai-simulateur.sh DOSSIER_CAPTURES
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; OUT="$1"; mkdir -p "$OUT"; cd "$ROOT"
+ID="com.intelli.toby.ABCDE12345"; RATES=0
+dit() { echo "=== $*"; }
+verdict() { if [ "$2" = 0 ]; then echo "OK    $1"; else echo "RATÉ  $1"; RATES=$((RATES + 1)); fi; }
+
+xcodebuild build -project LoopCtrl.xcodeproj -scheme LoopCtrl -derivedDataPath build-sim \
+    -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO > "$OUT/build-sim.log" 2>&1 \
+    || { grep -E "error:" "$OUT/build-sim.log" | sort -u | head -30; exit 1; }
+APP="build-sim/Build/Products/Debug-iphonesimulator/LoopCtrl.app"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $ID" "$APP/Info.plist"
+/usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers" "$APP/Info.plist"
+codesign --force --deep --sign - "$APP" 2>/dev/null
+
+RUNTIME="$(xcrun simctl list runtimes | awk '/iOS 27/ {print $NF}' | tail -1)"
+TYPE="$(xcrun simctl list devicetypes | grep -Eo 'com.apple.CoreSimulator.SimDeviceType.iPhone-1[5-8](-Pro)?\b' | tail -1)"
+dit "Simulateur $TYPE, $RUNTIME"
+SIM="$(xcrun simctl create Toby "$TYPE" "$RUNTIME")" || exit 1
+xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" > /dev/null
+
+vivant() { xcrun simctl spawn "$SIM" launchctl list | grep -q "$1"; }
+lance() { xcrun simctl terminate "$SIM" "$ID" 2>/dev/null; xcrun simctl launch "$SIM" "$ID" -AppleLanguages "(fr)" -AppleLocale fr_FR "$@" > /dev/null; }
+photo() { xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
+journaux() { cat "$(xcrun simctl get_app_container "$SIM" "$ID" data)"/Library/Logs/LoopCtrl/*.log; }
+
+dit "L'ancien code ferme-t-il l'app ?"
+TMP="$(mktemp -d)"; mkdir "$TMP/Ancien.app"
+cat > "$TMP/main.swift" <<'SWIFT'
+import UIKit
+import BackgroundTasks
+class D: NSObject, UIApplicationDelegate {
+  func application(_ a: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+    let id = Bundle.main.bundleIdentifier! + ".pairing"
+    NSLog("ANCIEN register \(BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { _ in })")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      do { try BGTaskScheduler.shared.submit(BGContinuedProcessingTaskRequest(identifier: id, title: "a", subtitle: "b")); NSLog("ANCIEN submit ok") } catch { NSLog("ANCIEN submit \(error)") }
+    }
+    return true
+  }
+}
+UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(D.self))
+SWIFT
+xcrun -sdk iphonesimulator swiftc -target arm64-apple-ios27.0-simulator -module-name Ancien "$TMP/main.swift" -o "$TMP/Ancien.app/Ancien"
+cat > "$TMP/Ancien.app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.intelli.ancien.ABCDE12345</string><key>CFBundleExecutable</key><string>Ancien</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1</string><key>CFBundleVersion</key><string>1</string><key>UILaunchScreen</key><dict/><key>MinimumOSVersion</key><string>27.0</string>
+<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.intelli.ancien.pairing</string></array></dict></plist>
+PLIST
+codesign --force --sign - "$TMP/Ancien.app"; xcrun simctl install "$SIM" "$TMP/Ancien.app"
+xcrun simctl launch --console-pty "$SIM" com.intelli.ancien.ABCDE12345 > "$OUT/ancien.txt" 2>&1 & ANCIEN=$!
+sleep 9; grep -E "ANCIEN|reason|Terminating" "$OUT/ancien.txt" | head -6
+if vivant com.intelli.ancien; then echo "(l'ancien code survit sur le simulateur)"; else echo "(l'ancien code FERME l'app)"; fi
+kill $ANCIEN 2>/dev/null; xcrun simctl uninstall "$SIM" com.intelli.ancien.ABCDE12345
+
+xcrun simctl install "$SIM" "$APP"
+dit "Écrans"
+lance; sleep 7; photo 1-accueil; vivant "$ID"; verdict "accueil" $?
+lance -TobyEssai preparation; sleep 5; photo 2-preparation
+lance -TobyEssai relais; sleep 5; photo 3-relais
+
+dit "Appairage"
+lance -TobyEssai appairage; sleep 10; photo 4-appairage; vivant "$ID"; verdict "appairage lancé" $?
+xcrun simctl launch "$SIM" com.apple.Preferences > /dev/null; sleep 60
+vivant "$ID"; verdict "toujours là après 60 s dans Réglages" $?
+journaux | grep -i "pairing" | tail -8
+journaux | grep -q "Pairing: published"; verdict "Toby s'annonce à Réglages" $?
+
+dit "Port changeant"
+sudo ifconfig lo0 alias 10.7.0.1 255.255.255.255
+python3 - <<'PY' & FAUX=$!
+import socket, threading
+def sert(port):
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('10.7.0.1', port)); s.listen(50)
+    while True:
+        c, _ = s.accept(); threading.Thread(target=lambda c=c: (c.recv(4096), c.sendall(b'RPPairing\x00\x02{}'), c.close()), daemon=True).start()
+sert(61234)
+PY
+sleep 1; lance -TobyEssai port; sleep 25
+journaux | grep "Tunnel probe" | tail -2
+journaux | grep -q "10.7.0.1:61234 → reachable"; verdict "port 61234 trouvé sans annonce" $?
+kill $FAUX
+
+dit "Rapport de fermeture"
+lance -TobyEssai plantage; sleep 5; lance; sleep 6; photo 5-rapport
+head -c 300 "$(xcrun simctl get_app_container "$SIM" "$ID" data)/Library/toby-crash.txt"
+vivant "$ID"; verdict "redémarre après une fermeture brutale" $?
+ls -t ~/Library/Logs/DiagnosticReports/LoopCtrl*.ips 2>/dev/null | head -3
+xcrun simctl shutdown "$SIM"
+dit "$RATES raté(s)"; exit "$RATES"

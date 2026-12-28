@@ -22,10 +22,13 @@ struct TobyHomeView: View {
     @State private var copied: String?
     @State private var confirmRenew = false
     @State private var probing = false
+    @State private var needsTunnel = false
+    @State private var crash = TobyCrash.previous
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
+                if let crash { crashWindow(crash) }
                 statusWindow
                 if !ready || relay.isEmpty || !link.museSeen { setupWindow }
                 journalWindow
@@ -40,6 +43,9 @@ struct TobyHomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             refresh()
+            #if targetEnvironment(simulator)
+            essai()
+            #endif
             runner.startPolling()
             engineLink.startPolling()
             link.start()
@@ -92,6 +98,11 @@ struct TobyHomeView: View {
             if let startError {
                 Text(startError).font(W98.font()).foregroundColor(W98.bad).fixedSize(horizontal: false, vertical: true)
             }
+            if needsTunnel, !runner.isRunning {
+                Button("Ouvrir \(TunnelApp.selected.displayName)") {
+                    UIApplication.shared.open(TunnelApp.selected.isInstalled ? TunnelApp.selected.connectURL : TunnelApp.selected.appStoreURL)
+                }.buttonStyle(W98ButtonStyle())
+            }
             if runner.isRunning {
                 HStack(spacing: 8) {
                     Button(link.paused ? "Reprendre" : "Pause") { link.setPaused(!link.paused) }.buttonStyle(W98ButtonStyle())
@@ -103,13 +114,29 @@ struct TobyHomeView: View {
         }
     }
 
+    // MARK: - Fermeture brutale
+
+    private func crashWindow(_ report: String) -> some View {
+        W98Window(title: "Toby s'est fermé tout seul") {
+            Text("Envoie le rapport à Claude : il dit exactement ce qui a cassé. Il ne contient ni jeton ni mot de passe.")
+                .font(W98.font()).foregroundColor(W98.dark).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button(copied == "crash" ? "Rapport copié" : "Copier le rapport") {
+                    UIPasteboard.general.string = report
+                    flash("crash")
+                }.buttonStyle(W98ButtonStyle(bold: true))
+                Button("Fermer") { TobyCrash.forget(); crash = nil }.buttonStyle(W98ButtonStyle())
+            }
+        }
+    }
+
     // MARK: - Installation
 
     private var setupWindow: some View {
         W98Window(title: "Installation") {
             step(1, "Préparer cet iPhone", done: ready)
             if !ready {
-                Button("Commencer") { showSetup = true }.buttonStyle(W98ButtonStyle())
+                Button("Commencer") { showSetup = true }.buttonStyle(W98ButtonStyle()).disabled(mounter.isRunning)
             }
             step(2, "Relier Toby à Internet", done: !relay.isEmpty)
             if relay.isEmpty {
@@ -195,7 +222,7 @@ struct TobyHomeView: View {
             if ready, !relay.isEmpty, link.museSeen { museButtons }
             Button("Relais") { showRelay = true }.buttonStyle(W98ButtonStyle())
             Button("Changer le jeton") { confirmRenew = true }.buttonStyle(W98ButtonStyle())
-            Button("Préparation de l'iPhone") { showSetup = true }.buttonStyle(W98ButtonStyle())
+            Button("Préparation de l'iPhone") { showSetup = true }.buttonStyle(W98ButtonStyle()).disabled(mounter.isRunning)
             Button("Réglages du moteur") { showEngine = true }.buttonStyle(W98ButtonStyle())
             Text(verbatim: "Toby \(TobyConfig.version) · moteur LoopCtrl (Apache 2.0)").font(W98.font()).foregroundColor(W98.shade)
         }
@@ -210,7 +237,19 @@ struct TobyHomeView: View {
 
     private func start() {
         startError = nil
+        needsTunnel = false
         starting = true
+        Task { await launch() }
+    }
+
+    private func launch() async {
+        // Sans tunnel, le moteur démarrerait en mode dégradé, avec un bandeau et un code à taper
+        if !InProcessRunner.bootstrapped, OnDevicePairing.isSupported, await LocalDevVPN.probeTunnel() != .reachable {
+            starting = false
+            needsTunnel = true
+            startError = "Le tunnel ne répond pas. Connecte \(TunnelApp.selected.displayName) en Wi-Fi, puis touche Démarrer."
+            return
+        }
         link.setPaused(false)
         link.start()
         do { try InProcessRunner.start() } catch {
@@ -224,6 +263,20 @@ struct TobyHomeView: View {
             if starting { starting = false; startError = "Toby met trop de temps à démarrer. Vérifie que le tunnel est connecté, puis réessaie." }
         }
     }
+
+    #if targetEnvironment(simulator)
+    /// Captures automatiques sur le simulateur (Scripts/essai-simulateur.sh).
+    private func essai() {
+        switch UserDefaults.standard.string(forKey: "TobyEssai") {
+        case "preparation": showSetup = true
+        case "appairage": showSetup = true; OnDevicePairing.shared.start()
+        case "port": Task { _ = await LocalDevVPN.probeTunnel() }
+        case "relais": showRelay = true
+        case "plantage": fatalError("essai")
+        default: break
+        }
+    }
+    #endif
 
     private func stop() {
         link.setPaused(true)

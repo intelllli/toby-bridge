@@ -41,7 +41,7 @@ final class CoreDeviceInput {
     /// Where LocalDevVPN/StosVPN publishes this device (DDIMounter.tunnelAddress).
     private static let tunnelAddress = "10.7.0.1"
     /// `remoted` (DDIMounter.tunnelPort).
-    private static let tunnelPort: UInt16 = 49152
+    private static var tunnelPort: UInt16 { TobyTunnelPort.current }
 
     /// How long the media-stream gate stays open after the last event. Reopening
     /// costs ~170 ms on the next input; staying open keeps the phone's encoder
@@ -1318,6 +1318,7 @@ final class CoreDeviceInput {
     /// handshake for any address it captures, whether or not the device is
     /// behind it, so the probe sends an RPPairing frame and wants the magic.
     private static func tunnelProbe() -> (host: String?, reason: String) {
+        TobyTunnelPort.resolve()
         var reasons: [String] = []
         for host in [tunnelAddress, "127.0.0.1"] {
             let result = probeTunnel(host: host)

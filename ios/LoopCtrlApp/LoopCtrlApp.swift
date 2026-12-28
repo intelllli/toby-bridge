@@ -22,6 +22,7 @@ struct LoopCtrlApp: App {
     init() {
         // Touch the logger during init so every run produces a file, even one
         // that crashes before the user does anything.
+        TobyCrash.install()
         loopctrlLog("App launched")
         OnDevicePairing.registerBackgroundTask()
     }

@@ -30,7 +30,15 @@ final class OnDevicePairing: ObservableObject {
     /// The host name Settings shows.
     static let hostName = "Toby"
     static let serviceType = "_remotepairing-pairable-host._tcp."
-    nonisolated fileprivate static let backgroundIdentifier = (Bundle.main.bundleIdentifier ?? "top.ebato.loopctrl") + ".pairing"
+    /// SideStore ajoute l'équipe à l'identifiant de l'app en la signant, sans toucher à la liste
+    /// BGTaskSchedulerPermittedIdentifiers : l'identifiant déclaré ne correspond alors plus à l'app, et
+    /// demander cette tâche ferme l'app d'une exception qu'on ne peut pas rattraper. On ne s'en sert
+    /// que si la déclaration est bien la nôtre ; sinon le son muet suffit à rester éveillé.
+    nonisolated fileprivate static let backgroundIdentifier: String? = {
+        let declared = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+        guard let own = Bundle.main.bundleIdentifier, declared.contains(own + ".pairing") else { return nil }
+        return own + ".pairing"
+    }()
 
     enum Phase: Equatable {
         case idle
@@ -59,6 +67,10 @@ final class OnDevicePairing: ObservableObject {
     /// Registers the continued-processing launch handler. BGTaskScheduler only
     /// accepts this before the app finishes launching.
     nonisolated static func registerBackgroundTask() {
+        guard let backgroundIdentifier else {
+            loopctrlLog("Pairing: re-signed app, continued processing left out")
+            return
+        }
         ContinuedProcessing.register(identifier: backgroundIdentifier) {
             shared.background.adopt($0, stillWanted: shared.isRunning) { shared.stop() }
         }
@@ -68,9 +80,13 @@ final class OnDevicePairing: ObservableObject {
         guard Self.isSupported, !isRunning else { return }
         phase = .waiting
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        background.begin(identifier: Self.backgroundIdentifier,
-                         title: Self.hostName,
-                         subtitle: L10n.t(.pairWaitingSubtitle))
+        // Garde l'app éveillée pendant que l'utilisateur est dans Réglages
+        SilentAudioKeepAlive.shared.start()
+        if let identifier = Self.backgroundIdentifier {
+            background.begin(identifier: identifier,
+                             title: Self.hostName,
+                             subtitle: L10n.t(.pairWaitingSubtitle))
+        }
 
         let attempt = PairingAttempt(hostName: Self.hostName) { [weak self] event in
             self?.handle(event)
@@ -104,6 +120,8 @@ final class OnDevicePairing: ObservableObject {
             attempt = nil
             bonjour.withdraw()
             Notice.withdraw(.pin)
+            // Le moteur, s'il tourne, partage cette session audio : on la lui laisse
+            if !InProcessRunner.bootstrapped { SilentAudioKeepAlive.shared.stop() }
             conclude(result)
         }
     }
@@ -160,12 +178,14 @@ private final class PairingAttempt: @unchecked Sendable {
         self.token = pairable_host_cancel_new()
     }
 
+    /// Libéré ici, et pas à la fin de l'attente : « Arrêter » pouvait encore s'en servir juste après.
+    deinit { if let token { pairable_host_cancel_free(token) } }
+
     func run() {
         let context = Unmanaged.passRetained(self)
         retainedSelf = context
         let worker = Thread { [self] in
             let result = accept(context: context.toOpaque())
-            if let token { pairable_host_cancel_free(token) }
             send(.ended(result))
             retainedSelf?.release()
         }
@@ -296,16 +316,17 @@ private final class ContinuedProcessing {
     private var task: AnyObject?
     private var subtitle: String?
     private var step: Step = .started
+    nonisolated(unsafe) private static var registered = false
 
     nonisolated static func register(identifier: String, onLaunch: @escaping @MainActor (AnyObject) -> Void) {
         guard #available(iOS 26, *) else { return }
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { launched in
+        registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { launched in
             MainActor.assumeIsolated { onLaunch(launched) }
         }
     }
 
     func begin(identifier: String, title: String, subtitle: String) {
-        guard #available(iOS 26, *) else { return }
+        guard #available(iOS 26, *), Self.registered else { return }
         self.subtitle = subtitle
         step = .started
         let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: subtitle)

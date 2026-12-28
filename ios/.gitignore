@@ -54,3 +54,4 @@ HANDOFF-*.md
 # Desktop Go gateway & binaries
 desktop/bin/
 desktop/dist/
+captures/

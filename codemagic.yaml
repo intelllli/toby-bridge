@@ -9,7 +9,6 @@ workflows:
       xcode: 27.2
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
-        DEVICE_ONLY: "1"
     cache:
       cache_paths:
         - $CM_BUILD_DIR/ios/Frameworks
@@ -22,7 +21,7 @@ workflows:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           fi
           . "$HOME/.cargo/env" 2>/dev/null || true
-          rustup target add aarch64-apple-ios
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           printf 'DEVELOPMENT_TEAM =\n' > Config/Local.xcconfig
       - name: Compiler l'app
         script: |
@@ -44,8 +43,13 @@ workflows:
           grep -q "PlugIns/LoopCtrlUITests.xctest/" contenu.txt
           grep -q "toby98.ttf" contenu.txt
           ls -lh release
+      - name: Essai sur simulateur
+        script: Scripts/essai-simulateur.sh "$PWD/captures"
+        ignore_failure: true
     artifacts:
       - release/Toby.ipa
+      - captures/*.png
+      - captures/*.txt
       - build.log
   mac:
     name: Toby Mac (DMG)

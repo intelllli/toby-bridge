@@ -15,25 +15,21 @@ enum DDIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidPairingFile(let why):
-            return "Pairing file rejected: \(why)"
+            return "Fichier d'appairage refusé : \(why)"
         case .missingPairingFile:
-            return "No pairing file imported yet."
+            return "Cet iPhone n'est pas encore appairé."
         case .missingImage:
-            return "Developer Disk Image files are missing — download them first."
+            return "Les outils ne sont pas téléchargés."
         case .tunnelDown:
-            let app = TunnelApp.selected.displayName
-            return "The tunnel to this device's debug service isn't up. Connect \(app) "
-                 + "(LocalDevVPN doesn't survive a reboot; a proxy app must route 10.7.0.1/32 "
-                 + "back to this device — see the hint under the tunnel app), then mount again."
+            return "Le tunnel ne répond pas. Ouvre \(TunnelApp.selected.displayName), connecte-le, puis réessaie."
         case .localNetworkDenied:
-            return "iOS blocked the connection to the tunnel: Local Network access is off for LoopCtrl. "
-                 + "Turn it on in Settings → Privacy & Security → Local Network (or Settings → LoopCtrl), then mount again."
+            return "L'accès au réseau local est coupé pour Toby. Active-le dans Réglages › Confidentialité et sécurité › Réseau local, puis réessaie."
         case .tunnelUnavailable(let why):
-            return "Can't reach the device's debug service: \(why)"
+            return "Impossible de joindre le service de cet iPhone : \(why)"
         case .ffi(let op, let msg):
-            return "\(op) failed: \(msg)"
+            return "\(op) : \(msg)"
         case .downloadFailed(let file, let why):
-            return "Couldn't download \(file): \(why)"
+            return "Téléchargement impossible de \(file) : \(why)"
         }
     }
 }
@@ -60,7 +56,7 @@ final class DDIMounter: ObservableObject {
     /// address, and it is not configurable in either app.
     static let tunnelAddress = "10.7.0.1"
     /// `remoted` — the RemotePairing service the tunnel exposes.
-    static let tunnelPort: UInt16 = 49152
+    nonisolated static var tunnelPort: UInt16 { TobyTunnelPort.current }
     /// `lockdownd`, which the iOS 16 mount talks to through the same tunnel.
     static let lockdownPort: UInt16 = 62078
 

@@ -1,3 +1,4 @@
+// Modifié pour Toby Bridge (voir NOTICE-TOBY.md).
 import Foundation
 import Network
 import UIKit
@@ -156,6 +157,8 @@ enum LocalDevVPN {
     static func probeTunnel(lockdown: Bool = DeveloperDiskImageStore.mountMethod == .legacy,
                             timeout: TimeInterval = 2.5) async -> TunnelProbe {
         let host = NWEndpoint.Host(DDIMounter.tunnelAddress)
+        // iOS 27 change de port à chaque démarrage
+        if !lockdown { _ = await TobyTunnelPort.find() }
         let portNumber = lockdown ? DDIMounter.lockdownPort : DDIMounter.tunnelPort
         guard let port = NWEndpoint.Port(rawValue: portNumber) else { return .unreachable("bad port") }
         let conn = NWConnection(host: host, port: port, using: .tcp)
