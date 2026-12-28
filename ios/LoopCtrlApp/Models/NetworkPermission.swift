@@ -68,7 +68,7 @@ final class NetworkPermission: ObservableObject {
         // Browsing for a Bonjour service is the documented way to raise the
         // Local Network prompt, and the browser reports a denial as a DNS
         // policy error. The service type must be listed in NSBonjourServices.
-        let b = NWBrowser(for: .bonjour(type: "_loopctrl._tcp", domain: nil), using: .tcp)
+        let b = NWBrowser(for: .bonjour(type: TobyHost.isGuest ? "_remotepairing._tcp" : "_loopctrl._tcp", domain: nil), using: .tcp)
         b.stateUpdateHandler = { [weak self] state in
             Task { @MainActor in
                 guard let self else { return }

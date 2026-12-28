@@ -62,7 +62,7 @@ enum TunnelApp: String, CaseIterable, Identifiable {
     /// others stay in front.
     var connectURL: URL {
         switch self {
-        case .localDevVPN: return URL(string: "localdevvpn://enable?scheme=loopctrl-app")!
+        case .localDevVPN: return URL(string: "localdevvpn://enable?scheme=\(TobyHost.returnScheme)")!
         case .shadowrocket: return URL(string: "shadowrocket://connect")!
         case .surge: return URL(string: "surge:///start")!
         case .loon: return URL(string: "loon://on")!
@@ -91,7 +91,18 @@ enum TunnelApp: String, CaseIterable, Identifiable {
 
     @MainActor
     var isInstalled: Bool {
-        UIApplication.shared.canOpenURL(probeURL)
+        // LiveContainer ne déclare pas ces liens : iOS répondrait toujours non
+        TobyHost.isGuest || UIApplication.shared.canOpenURL(probeURL)
+    }
+
+    /// Ouvre l'app du tunnel, ou sa page App Store si elle n'est pas là.
+    @MainActor
+    func open() {
+        let store = appStoreURL
+        guard isInstalled else { return UIApplication.shared.open(store) }
+        UIApplication.shared.open(connectURL, options: [:]) { opened in
+            if !opened { UIApplication.shared.open(store) }
+        }
     }
 }
 

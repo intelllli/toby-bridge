@@ -11,7 +11,7 @@ dit() { echo "=== $*"; }
 verdict() { if [ "$2" = 0 ]; then echo "OK    $1"; else echo "RATÉ  $1"; RATES=$((RATES + 1)); fi; }
 
 xcodebuild build -project LoopCtrl.xcodeproj -scheme LoopCtrl -derivedDataPath build-sim \
-    -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO > "$OUT/build-sim.log" 2>&1 \
+    -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO > "$OUT/build-sim.log" 2>&1 \
     || { grep -E "error:" "$OUT/build-sim.log" | sort -u | head -30; exit 1; }
 APP="build-sim/Build/Products/Debug-iphonesimulator/LoopCtrl.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $ID" "$APP/Info.plist"
@@ -65,7 +65,6 @@ dit "Écrans"
 lance; sleep 7; photo 1-accueil; vivant "$ID"; verdict "accueil" $?
 lance -TobyEssai preparation; sleep 5; photo 2-preparation
 lance -TobyEssai relais; sleep 5; photo 3-relais
-lance -TobyInvite YES; sleep 5; photo 6-livecontainer; vivant "$ID"; verdict "message LiveContainer" $?
 
 dit "Appairage"
 lance -TobyEssai appairage; sleep 10; photo 4-appairage; vivant "$ID"; verdict "appairage lancé" $?
@@ -94,5 +93,8 @@ lance -TobyEssai plantage; sleep 5; lance; sleep 6; photo 5-rapport
 head -c 300 "$(xcrun simctl get_app_container "$SIM" "$ID" data)/Library/toby-crash.txt"
 vivant "$ID"; verdict "redémarre après une fermeture brutale" $?
 ls -t ~/Library/Logs/DiagnosticReports/LoopCtrl*.ips 2>/dev/null | head -3
+
+dit "Dans LiveContainer"
+Scripts/essai-livecontainer.sh "$SIM" "$OUT" "$APP" "$TMP/Ancien.app"; RATES=$((RATES + $?))
 borne 30 xcrun simctl shutdown "$SIM"
 dit "$RATES raté(s)"; exit "$RATES"

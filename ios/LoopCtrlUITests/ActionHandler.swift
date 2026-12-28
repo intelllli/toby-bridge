@@ -3164,7 +3164,7 @@ class ActionHandler: RPCActionHandler {
                 ]))
         }
 
-        let host = Bundle.main.bundleIdentifier
+        let host = TobyHost.bundleIdentifier
         let before = resolveForegroundBundleId()
         let wasForeground = host.map { before == $0 } ?? true
         var switched = false

@@ -669,7 +669,7 @@ final class LoopCtrlUITests: XCTestCase, UNUserNotificationCenterDelegate {
     /// when the test begins, open it again through LaunchServices
     /// (`-[XCUIApplication activate]` on its own bundle id throws).
     private func returnToLoopCtrlIfBackgrounded(retry: Bool = true) {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return }
+        guard let bundleID = TobyHost.bundleIdentifier else { return }
         if UIApplication.shared.applicationState == .background {
             Self.logBuffer.append("🏠 LoopCtrl is in the background after bootstrap — bringing it back")
             let ok = ForegroundApp.openBundleID(bundleID)
@@ -2444,7 +2444,7 @@ final class LoopCtrlUITests: XCTestCase, UNUserNotificationCenterDelegate {
     /// is refused (the XCTest daemon will not hand a runner its own URL), so
     /// that is only the fallback.
     private func bringRunnerForward() -> Bool {
-        if let id = Bundle.main.bundleIdentifier, ForegroundApp.openBundleID(id) { return true }
+        if let id = TobyHost.bundleIdentifier, ForegroundApp.openBundleID(id) { return true }
         return ForegroundApp.open(Self.selfWakeURL)
     }
 

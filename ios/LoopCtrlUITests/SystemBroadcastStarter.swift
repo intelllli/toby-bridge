@@ -57,7 +57,7 @@ enum SystemBroadcastStarter {
         if source == "broadcast" {
             return (["running": .bool(true), "message": .string("System broadcast already running")], nil)
         }
-        guard let own = Bundle.main.bundleIdentifier else {
+        guard let own = TobyHost.bundleIdentifier else {
             return (nil, JSONRPCError(code: -32000, message: "No bundle identifier", data: nil))
         }
         let previous = foreground()

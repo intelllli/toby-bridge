@@ -24,7 +24,11 @@ struct LoopCtrlApp: App {
         // that crashes before the user does anything.
         TobyCrash.install()
         loopctrlLog("App launched")
-        if !TobyConfig.isGuest { OnDevicePairing.registerBackgroundTask() }
+        if let host = TobyHost.container {
+            let version = host.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+            loopctrlLog("Host: LiveContainer \(version)\(TobyHost.isWindowed ? ", windowed" : "")\(TobyHost.isOutdated ? ", outdated" : "")")
+        }
+        if !TobyHost.isGuest { OnDevicePairing.registerBackgroundTask() }
     }
 
     var body: some Scene {
@@ -80,7 +84,7 @@ struct LoopCtrlApp: App {
             }
             // On a fresh install this raises the system prompts; afterwards it
             // only reads them back, and a denial is said once per launch.
-            .task { if !TobyConfig.isGuest { permission.probe() } }
+            .task { permission.probe() }
             .onReceive(permission.$networkData.combineLatest(permission.$localNetwork)) { _ in
                 if !permission.denied.isEmpty { showPermissionAlert = true }
             }

@@ -3,17 +3,7 @@ import UIKit
 
 /// Réglages de Toby. Le jeton vit dans le trousseau, jamais dans les préférences.
 enum TobyConfig {
-    static let version = "3.2.2"
-
-    /// Lancé dans LiveContainer ? L'app emprunte alors les droits de LiveContainer, qui n'a ni
-    /// l'annonce Bonjour de l'appairage ni un moteur de test signé à son nom.
-    static let isGuest: Bool = {
-        #if targetEnvironment(simulator)
-        return UserDefaults.standard.bool(forKey: "TobyInvite")
-        #else
-        return !Bundle.main.bundlePath.contains("/Bundle/Application/")
-        #endif
-    }()
+    static let version = "3.3.0"
 
     private static let tokenAccount = "toby-relay-token"
     private static var defaults: UserDefaults { .standard }
@@ -34,14 +24,26 @@ enum TobyConfig {
 
     static var token: String {
         if let data = KeychainStore.load(account: tokenAccount), let value = String(data: data, encoding: .utf8), value.count >= 32 { return value }
+        if let value = try? String(contentsOf: tokenFile, encoding: .utf8), value.count >= 32 { return value }
         return renewToken()
     }
 
     @discardableResult static func renewToken() -> String {
         let value = (UUID().uuidString + UUID().uuidString).lowercased()
         KeychainStore.save(Data(value.utf8), account: tokenAccount)
+        try? FileManager.default.removeItem(at: tokenFile)
+        // Selon la signature, LiveContainer n'a pas de trousseau : le jeton changerait à chaque lecture
+        if KeychainStore.load(account: tokenAccount) != Data(value.utf8) {
+            loopctrlLog("Toby: no keychain here, token kept in a protected file")
+            try? Data(value.utf8).write(to: tokenFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var file = tokenFile, values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? file.setResourceValues(values)
+        }
         return value
     }
+
+    private static var tokenFile: URL { FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("toby-jeton") }
 
     /// « exemple.workers.dev/mcp » → « https://exemple.workers.dev »
     static func clean(_ raw: String) -> String {

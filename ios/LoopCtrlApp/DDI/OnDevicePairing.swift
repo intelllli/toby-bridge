@@ -79,6 +79,7 @@ final class OnDevicePairing: ObservableObject {
     func start() {
         guard Self.isSupported, !isRunning else { return }
         phase = .waiting
+        Notice.adoptHost()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         // Garde l'app éveillée pendant que l'utilisateur est dans Réglages
         SilentAudioKeepAlive.shared.start()
@@ -378,6 +379,15 @@ private final class ContinuedProcessing {
 private enum Notice: String {
     case pin = "loopctrl.pairing.pin"
     case done = "loopctrl.pairing.done"
+
+    /// Dans LiveContainer, iOS n'affiche que les notifications faites au nom de LiveContainer.
+    /// Sans ça, le code n'apparaîtrait pas pendant que tu es dans Réglages.
+    static func adoptHost() {
+        guard TobyHost.isGuest, let host = TobyHost.bundleIdentifier else { return }
+        let center = UNUserNotificationCenter.current()
+        let selector = NSSelectorFromString("setBundleIdentifier:")
+        if center.responds(to: selector) { center.perform(selector, with: host) }
+    }
 
     static func post(_ notice: Notice, title: String, body: String) {
         let content = UNMutableNotificationContent()

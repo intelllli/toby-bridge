@@ -1780,7 +1780,7 @@ final class CoreDeviceActionHandler: RPCActionHandler {
         // Launching our own bundle id with killExisting would SIGKILL the process
         // serving this call, and a cold launch comes up without its server, so
         // treat it as an activate (bring to front).
-        let isSelf = bundleID == Bundle.main.bundleIdentifier
+        let isSelf = bundleID == TobyHost.bundleIdentifier
         guard CoreDeviceAppService.launch(bundleID: bundleID, killExisting: !activate && !isSelf) else {
             return (nil, JSONRPCError(code: -32000,
                                       message: "CoreDevice appservice could not \(activate ? "activate" : "launch") \(bundleID)",

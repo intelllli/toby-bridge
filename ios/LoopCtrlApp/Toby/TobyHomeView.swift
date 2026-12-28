@@ -29,14 +29,11 @@ struct TobyHomeView: View {
         ScrollView {
             VStack(spacing: 14) {
                 if let crash { crashWindow(crash) }
-                if TobyConfig.isGuest {
-                    guestWindow
-                } else {
-                    statusWindow
-                    if !ready || relay.isEmpty || !link.museSeen { setupWindow }
-                    journalWindow
-                    optionsWindow
-                }
+                if TobyHost.isWindowed || TobyHost.isOutdated { guestWindow }
+                statusWindow
+                if !ready || relay.isEmpty || !link.museSeen { setupWindow }
+                journalWindow
+                optionsWindow
             }
             .padding(12)
             .frame(maxWidth: 520)
@@ -46,7 +43,6 @@ struct TobyHomeView: View {
         .preferredColorScheme(.light)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
-            guard !TobyConfig.isGuest else { return }
             refresh()
             #if targetEnvironment(simulator)
             essai()
@@ -105,7 +101,7 @@ struct TobyHomeView: View {
             }
             if needsTunnel, !runner.isRunning {
                 Button("Ouvrir \(TunnelApp.selected.displayName)") {
-                    UIApplication.shared.open(TunnelApp.selected.isInstalled ? TunnelApp.selected.connectURL : TunnelApp.selected.appStoreURL)
+                    TunnelApp.selected.open()
                 }.buttonStyle(W98ButtonStyle())
             }
             if runner.isRunning {
@@ -138,14 +134,10 @@ struct TobyHomeView: View {
     // MARK: - LiveContainer
 
     private var guestWindow: some View {
-        W98Window(title: "Toby ne peut pas marcher ici") {
-            HStack(alignment: .top, spacing: 12) {
-                Image("toby-face").interpolation(.none).resizable().scaledToFit().frame(width: 64, height: 64).accessibilityHidden(true)
-                Text("Tu as ouvert Toby dans LiveContainer. Pour toucher l'écran, iOS exige que Toby soit une vraie app, avec ses propres droits.")
-                    .font(W98.font()).foregroundColor(W98.dark).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            Text("Installe Toby.ipa directement avec SideStore, puis ouvre-le depuis l'écran d'accueil. Il compte pour une de tes 3 apps.")
+        W98Window(title: "LiveContainer") {
+            Text(TobyHost.isWindowed
+                 ? "Toby est ouvert en fenêtre. Ouvre-le en plein écran : appui long sur Toby dans LiveContainer, puis lance-le sans le multitâche."
+                 : "Ton LiveContainer est trop ancien pour l'appairage d'iOS 27. Mets-le à jour, puis rouvre Toby.")
                 .font(W98.font()).foregroundColor(W98.dark).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -244,6 +236,10 @@ struct TobyHomeView: View {
             Button("Changer le jeton") { confirmRenew = true }.buttonStyle(W98ButtonStyle())
             Button("Préparation de l'iPhone") { showSetup = true }.buttonStyle(W98ButtonStyle()).disabled(mounter.isRunning)
             Button("Réglages du moteur") { showEngine = true }.buttonStyle(W98ButtonStyle())
+            if TobyHost.isGuest {
+                Text("Toby tourne dans LiveContainer : si tu y ouvres une autre app, Toby s'arrête.")
+                    .font(W98.font()).foregroundColor(W98.dark).fixedSize(horizontal: false, vertical: true)
+            }
             Text(verbatim: "Toby \(TobyConfig.version) · moteur LoopCtrl (Apache 2.0)").font(W98.font()).foregroundColor(W98.shade)
         }
     }
@@ -287,7 +283,7 @@ struct TobyHomeView: View {
     #if targetEnvironment(simulator)
     /// Captures automatiques sur le simulateur (Scripts/essai-simulateur.sh).
     private func essai() {
-        switch UserDefaults.standard.string(forKey: "TobyEssai") {
+        switch ProcessInfo.processInfo.environment["TOBY_ESSAI"] ?? UserDefaults.standard.string(forKey: "TobyEssai") {
         case "preparation": showSetup = true
         case "appairage": showSetup = true; OnDevicePairing.shared.start()
         case "port": Task { _ = await LocalDevVPN.probeTunnel() }
@@ -305,7 +301,6 @@ struct TobyHomeView: View {
     }
 
     private func refresh() {
-        guard !TobyConfig.isGuest else { return }
         ready = DeveloperDiskImage.status().isMounted
         // Après un redémarrage tout est encore là sauf les outils : on les remet sans rien demander
         guard !ready, !showSetup, !mounter.isRunning, !probing, PairingFileStore.exists, DeveloperDiskImageStore.isComplete,

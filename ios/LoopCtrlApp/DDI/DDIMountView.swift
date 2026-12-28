@@ -555,7 +555,7 @@ struct DDIMountView: View {
         } else if !tunnelUp {
             Button {
                 // The bare App Store link is the fallback when it isn't installed.
-                UIApplication.shared.open(vpnInstalled ? tunnelApp.connectURL : tunnelApp.appStoreURL)
+                tunnelApp.open()
             } label: {
                 stepActionLabel(String(format: vpnInstalled ? L10n.t(.openVPNAndConnect) : L10n.t(.getVPNFromAppStore),
                                        tunnelApp.displayName),
