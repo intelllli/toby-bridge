@@ -5,6 +5,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; SIM="$1"; OUT="$2"; TOBY="$3"; ANCIEN="$4"; RATES=0
 VERSION=527ea7ec64b4a2ac9de4016cc7d20969a32e81f1; LC=com.kdt.livecontainer
 borne() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+# attends SECONDES COMMANDE… : réussit dès que la commande réussit
+attends() { local fin=$((SECONDS + $1)); shift; until "$@" > /dev/null 2>&1; do [ $SECONDS -lt $fin ] || return 1; sleep 1; done; }
 verdict() { if [ "$2" = 0 ]; then echo "OK    $1"; else echo "RATÉ  $1"; RATES=$((RATES + 1)); fi; }
 
 SRC="$(mktemp -d)"; cd "$SRC"
@@ -38,23 +40,24 @@ ouvre() {
     borne 15 xcrun simctl terminate "$SIM" "$LC" 2>/dev/null
     export SIMCTL_CHILD_TOBY_ESSAI="${3:-}"
     borne 240 xcrun simctl launch --console-pty "$SIM" "$LC" -selected "$1.app" -selectedContainer "$2" -AppleLanguages "(fr)" -AppleLocale fr_FR > "$OUT/lc-$1.txt" 2>&1 &
-    sleep "${4:-9}"
 }
 vivant() { borne 20 xcrun simctl spawn "$SIM" launchctl list | grep "$LC" > /dev/null; }
 photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
 
 installe "$ANCIEN" com.intelli.ancien 11111111-1111-4111-8111-111111111111
 ouvre com.intelli.ancien 11111111-1111-4111-8111-111111111111
-grep -aE "ANCIEN|reason|Terminating|dlopen|LCBootstrap" "$OUT/lc-com.intelli.ancien.txt" | cut -c1-300 | head -8
-if vivant; then echo "(dans LiveContainer, l'ancien code survit)"; else echo "(dans LiveContainer, l'ancien code FERME l'app)"; fi
+if attends 120 grep -a "ANCIEN register" "$OUT/lc-com.intelli.ancien.txt"; then
+    sleep 6; grep -aE "ANCIEN|reason|Terminating" "$OUT/lc-com.intelli.ancien.txt" | cut -c1-300 | head -8
+    if vivant; then echo "(dans LiveContainer, l'ancien code survit)"; else echo "(dans LiveContainer, l'ancien code FERME l'app)"; fi
+else echo "(ancien code dans LiveContainer : jamais démarré, non concluant)"; tail -8 "$OUT/lc-com.intelli.ancien.txt" | cut -c1-300; photo 8-lc-ancien; fi
 
 BOITE=22222222-2222-4222-8222-222222222222
 installe "$TOBY" com.intelli.toby "$BOITE"; verdict "Toby préparé pour LiveContainer" $?
 journaux() { cat "$DOCS/Data/Application/$BOITE"/Library/Logs/LoopCtrl/*.log; }
-ouvre com.intelli.toby "$BOITE"; photo 8-lc-accueil; vivant; verdict "LiveContainer : Toby s'ouvre" $?
+ouvre com.intelli.toby "$BOITE"; attends 90 eval 'journaux | grep "Host: LiveContainer"'; sleep 4; photo 8-lc-accueil; vivant; verdict "LiveContainer : Toby s'ouvre" $?
 journaux | grep "Host: LiveContainer" | tail -1; journaux | grep "Host: LiveContainer" > /dev/null; verdict "LiveContainer : reconnu" $?
 grep -aE "error|Error|LCBootstrap|exception" "$OUT/lc-com.intelli.toby.txt" | cut -c1-300 | head -8
-ouvre com.intelli.toby "$BOITE" appairage 12; photo 9-lc-appairage; vivant; verdict "LiveContainer : appairage lancé sans plantage" $?
+ouvre com.intelli.toby "$BOITE" appairage; attends 60 eval 'journaux | grep "Pairing: published"'; sleep 2; photo 9-lc-appairage; vivant; verdict "LiveContainer : appairage lancé sans plantage" $?
 borne 30 xcrun simctl launch "$SIM" com.apple.Preferences > /dev/null; sleep 40
 vivant; verdict "LiveContainer : toujours là après 40 s dans Réglages" $?
 journaux | grep -iE "pairing|token|permission" | tail -8

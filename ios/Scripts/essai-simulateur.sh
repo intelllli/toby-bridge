@@ -7,7 +7,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; OUT="$1"; mkdir -p "$OUT"; cd "$ROOT"
 ID="com.intelli.toby.ABCDE12345"; RATES=0
 # macOS n'a pas « timeout » : simctl peut rester bloqué
 borne() { perl -e 'alarm shift; exec @ARGV' "$@"; }
-dit() { echo "=== $*"; }
+dit() { echo "=== [$SECONDS s] $*"; }
+# attends SECONDES COMMANDE… : réussit dès que la commande réussit
+attends() { local fin=$((SECONDS + $1)); shift; until "$@" > /dev/null 2>&1; do [ $SECONDS -lt $fin ] || return 1; sleep 1; done; }
 verdict() { if [ "$2" = 0 ]; then echo "OK    $1"; else echo "RATÉ  $1"; RATES=$((RATES + 1)); fi; }
 
 xcodebuild build -project LoopCtrl.xcodeproj -scheme LoopCtrl -derivedDataPath build-sim \
@@ -55,19 +57,20 @@ cat > "$TMP/Ancien.app/Info.plist" <<PLIST
 PLIST
 codesign --force --sign - "$TMP/Ancien.app"; xcrun simctl install "$SIM" "$TMP/Ancien.app"
 xcrun simctl launch --console-pty "$SIM" com.intelli.ancien.ABCDE12345 > "$OUT/ancien.txt" 2>&1 & ANCIEN=$!
-sleep 9; grep -E "ANCIEN|reason|Terminating" "$OUT/ancien.txt" | head -6
-grep -ho "No launch handler[^\"]*" ~/Library/Logs/DiagnosticReports/Ancien*.ips 2>/dev/null | head -1
-if vivant com.intelli.ancien; then echo "(l'ancien code survit sur le simulateur)"; else echo "(l'ancien code FERME l'app)"; fi
+if attends 150 grep "ANCIEN register" "$OUT/ancien.txt"; then
+    sleep 6; grep -E "ANCIEN|reason|Terminating" "$OUT/ancien.txt" | cut -c1-300 | head -6
+    if vivant com.intelli.ancien; then echo "(l'ancien code survit sur le simulateur)"; else echo "(l'ancien code FERME l'app)"; fi
+else echo "(ancien code : jamais démarré, essai non concluant)"; tail -3 "$OUT/ancien.txt"; fi
 kill $ANCIEN 2>/dev/null; xcrun simctl uninstall "$SIM" com.intelli.ancien.ABCDE12345
 
 xcrun simctl install "$SIM" "$APP"
 dit "Écrans"
-lance; sleep 7; photo 1-accueil; vivant "$ID"; verdict "accueil" $?
+lance; attends 90 eval 'journaux | grep "App launched"'; sleep 4; photo 1-accueil; vivant "$ID"; verdict "accueil" $?
 lance -TobyEssai preparation; sleep 5; photo 2-preparation
 lance -TobyEssai relais; sleep 5; photo 3-relais
 
 dit "Appairage"
-lance -TobyEssai appairage; sleep 10; photo 4-appairage; vivant "$ID"; verdict "appairage lancé" $?
+lance -TobyEssai appairage; attends 60 eval 'journaux | grep "Pairing: published"'; sleep 2; photo 4-appairage; vivant "$ID"; verdict "appairage lancé" $?
 borne 30 xcrun simctl launch "$SIM" com.apple.Preferences > /dev/null; sleep 40; photo 7-reglages
 vivant "$ID"; verdict "toujours là après 40 s dans Réglages" $?
 journaux | grep -i "pairing" | tail -8
@@ -83,7 +86,7 @@ def sert(port):
         c, _ = s.accept(); threading.Thread(target=lambda c=c: (c.recv(4096), c.sendall(b'RPPairing\x00\x02{}'), c.close()), daemon=True).start()
 sert(61234)
 PY
-sleep 1; lance -TobyEssai port; sleep 25
+sleep 1; lance -TobyEssai port; attends 60 eval 'journaux | grep "10.7.0.1:61234 → reachable"'
 journaux | grep "Tunnel probe" | tail -2
 journaux | grep "10.7.0.1:61234 → reachable" > /dev/null; verdict "port 61234 trouvé sans annonce" $?
 kill $FAUX
