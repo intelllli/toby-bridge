@@ -69,6 +69,8 @@ targets:
         # would break the Start button and the StikDebug shortcut.
         INFOPLIST_FILE: LoopCtrlApp/Info.plist
         INFOPLIST_KEY_NSCameraUsageDescription: "La caméra ne sert qu'à scanner une invitation de connexion (QR code)."
+        # De la place dans l'en-tête : LiveContainer y ajoute ses propres commandes en installant l'app.
+        OTHER_LDFLAGS: "$(inherited) -Wl,-headerpad,0x1000"
         # XCTRunner's own LC_RPATHs. Nothing is linked through them at launch
         # (the app does not link XCTest), so a missing DDI costs nothing; they
         # resolve the test bundle's @rpath/XCTest.framework and
