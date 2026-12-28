@@ -29,10 +29,14 @@ struct TobyHomeView: View {
         ScrollView {
             VStack(spacing: 14) {
                 if let crash { crashWindow(crash) }
-                statusWindow
-                if !ready || relay.isEmpty || !link.museSeen { setupWindow }
-                journalWindow
-                optionsWindow
+                if TobyConfig.isGuest {
+                    guestWindow
+                } else {
+                    statusWindow
+                    if !ready || relay.isEmpty || !link.museSeen { setupWindow }
+                    journalWindow
+                    optionsWindow
+                }
             }
             .padding(12)
             .frame(maxWidth: 520)
@@ -42,6 +46,7 @@ struct TobyHomeView: View {
         .preferredColorScheme(.light)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
+            guard !TobyConfig.isGuest else { return }
             refresh()
             #if targetEnvironment(simulator)
             essai()
@@ -127,6 +132,21 @@ struct TobyHomeView: View {
                 }.buttonStyle(W98ButtonStyle(bold: true))
                 Button("Fermer") { TobyCrash.forget(); crash = nil }.buttonStyle(W98ButtonStyle())
             }
+        }
+    }
+
+    // MARK: - LiveContainer
+
+    private var guestWindow: some View {
+        W98Window(title: "Toby ne peut pas marcher ici") {
+            HStack(alignment: .top, spacing: 12) {
+                Image("toby-face").interpolation(.none).resizable().scaledToFit().frame(width: 64, height: 64).accessibilityHidden(true)
+                Text("Tu as ouvert Toby dans LiveContainer. Pour toucher l'écran, iOS exige que Toby soit une vraie app, avec ses propres droits.")
+                    .font(W98.font()).foregroundColor(W98.dark).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            Text("Installe Toby.ipa directement avec SideStore, puis ouvre-le depuis l'écran d'accueil. Il compte pour une de tes 3 apps.")
+                .font(W98.font()).foregroundColor(W98.dark).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -285,6 +305,7 @@ struct TobyHomeView: View {
     }
 
     private func refresh() {
+        guard !TobyConfig.isGuest else { return }
         ready = DeveloperDiskImage.status().isMounted
         // Après un redémarrage tout est encore là sauf les outils : on les remet sans rien demander
         guard !ready, !showSetup, !mounter.isRunning, !probing, PairingFileStore.exists, DeveloperDiskImageStore.isComplete,

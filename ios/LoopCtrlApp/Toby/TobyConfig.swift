@@ -3,7 +3,18 @@ import UIKit
 
 /// Réglages de Toby. Le jeton vit dans le trousseau, jamais dans les préférences.
 enum TobyConfig {
-    static let version = "3.2.1"
+    static let version = "3.2.2"
+
+    /// Lancé dans LiveContainer ? L'app emprunte alors les droits de LiveContainer, qui n'a ni
+    /// l'annonce Bonjour de l'appairage ni un moteur de test signé à son nom.
+    static let isGuest: Bool = {
+        #if targetEnvironment(simulator)
+        return UserDefaults.standard.bool(forKey: "TobyInvite")
+        #else
+        return !Bundle.main.bundlePath.contains("/Bundle/Application/")
+        #endif
+    }()
+
     private static let tokenAccount = "toby-relay-token"
     private static var defaults: UserDefaults { .standard }
 

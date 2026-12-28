@@ -10,7 +10,7 @@ Sur un Mac avec Xcode 27.2, xcodegen et Rust : `printf 'DEVELOPMENT_TEAM =\n' > 
 
 ## Installer
 
-1. Installe `Toby.ipa` avec SideStore (signature à renouveler tous les 7 jours avec un compte Apple gratuit).
+1. Installe `Toby.ipa` directement avec SideStore, **pas dans LiveContainer** (signature à renouveler tous les 7 jours avec un compte Apple gratuit).
 2. Active le mode développeur : Réglages › Confidentialité et sécurité.
 3. Installe LocalDevVPN depuis l'App Store.
 4. Ouvre Toby et suis les trois étapes, puis touche **Démarrer**.

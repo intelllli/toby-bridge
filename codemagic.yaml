@@ -44,7 +44,7 @@ workflows:
           grep -q "toby98.ttf" contenu.txt
           ls -lh release
       - name: Essai sur simulateur
-        script: Scripts/essai-simulateur.sh "$PWD/captures"
+        script: perl -e 'alarm 840; exec @ARGV' Scripts/essai-simulateur.sh "$PWD/captures" < /dev/null
         ignore_failure: true
     artifacts:
       - release/Toby.ipa
