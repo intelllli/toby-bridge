@@ -24,7 +24,7 @@ dit "Simulateur $TYPE, $RUNTIME"
 SIM="$(xcrun simctl create Toby "$TYPE" "$RUNTIME")" || exit 1
 borne 60 xcrun simctl boot "$SIM"; borne 240 xcrun simctl bootstatus "$SIM" > /dev/null
 
-vivant() { borne 20 xcrun simctl spawn "$SIM" launchctl list | grep -q "$1"; }
+vivant() { borne 20 xcrun simctl spawn "$SIM" launchctl list | grep "$1" > /dev/null; }
 lance() { borne 15 xcrun simctl terminate "$SIM" "$ID" 2>/dev/null; borne 40 xcrun simctl launch "$SIM" "$ID" -AppleLanguages "(fr)" -AppleLocale fr_FR "$@" > /dev/null; }
 photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > /dev/null 2>&1; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
 journaux() { borne 20 cat "$(xcrun simctl get_app_container "$SIM" "$ID" data)"/Library/Logs/LoopCtrl/*.log; }
@@ -72,7 +72,7 @@ lance -TobyEssai appairage; sleep 10; photo 4-appairage; vivant "$ID"; verdict "
 borne 30 xcrun simctl launch "$SIM" com.apple.Preferences > /dev/null; sleep 40; photo 7-reglages
 vivant "$ID"; verdict "toujours là après 40 s dans Réglages" $?
 journaux | grep -i "pairing" | tail -8
-journaux | grep -q "Pairing: published"; verdict "Toby s'annonce à Réglages" $?
+journaux | grep "Pairing: published" > /dev/null; verdict "Toby s'annonce à Réglages" $?
 
 dit "Port changeant"
 sudo -n ifconfig lo0 alias 10.7.0.1 255.255.255.255
@@ -86,7 +86,7 @@ sert(61234)
 PY
 sleep 1; lance -TobyEssai port; sleep 25
 journaux | grep "Tunnel probe" | tail -2
-journaux | grep -q "10.7.0.1:61234 → reachable"; verdict "port 61234 trouvé sans annonce" $?
+journaux | grep "10.7.0.1:61234 → reachable" > /dev/null; verdict "port 61234 trouvé sans annonce" $?
 kill $FAUX
 
 dit "Rapport de fermeture"
