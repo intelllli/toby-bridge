@@ -42,7 +42,10 @@ def build(bold,out):
     fb=FontBuilder(EM,isTTF=True); fb.setupGlyphOrder(order); fb.setupCharacterMap(keep); fb.setupGlyf(gl)
     fb.setupHorizontalMetrics({n:(a,gl[n].xMin if hasattr(gl[n],'xMin') and gl[n].numberOfContours else 0) for n,(a,_) in hm.items()})
     fb.setupHorizontalHeader(ascent=11*U,descent=-2*U)
-    fb.setupNameTable({'familyName':'Toby Sans 98','styleName':'Bold' if bold else 'Regular','copyright':'Dérivée de ms_sans_serif.ttf, projet Wine, LGPL 2.1 ou ultérieure','licenseDescription':'LGPL-2.1-or-later'})
+    fb.setupNameTable({'familyName':'Toby Sans 98','styleName':'Bold' if bold else 'Regular','psName':'TobySans98-'+('Bold' if bold else 'Regular'),'fullName':'Toby Sans 98'+(' Bold' if bold else ''),'copyright':'Dérivée de ms_sans_serif.ttf, projet Wine, LGPL 2.1 ou ultérieure','licenseDescription':'LGPL-2.1-or-later'})
     fb.setupOS2(sTypoAscender=11*U,sTypoDescender=-2*U,usWinAscent=11*U,usWinDescent=2*U,usWeightClass=700 if bold else 400); fb.setupPost()
-    fb.font.flavor='woff2'; fb.save(out); print(out,len(order))
+    fb.font.flavor='woff2' if out.endswith('woff2') else None; fb.save(out); print(out,len(order))
+import os
+T=os.path.dirname(os.path.abspath(__file__))+'/../ios/LoopCtrlApp/Toby/Resources/'
+if os.path.isdir(T): build(False,T+'toby98.ttf'); build(True,T+'toby98-bold.ttf')
 build(False,'../src/ui/fonts/toby98.woff2'); build(True,'../src/ui/fonts/toby98-bold.woff2')

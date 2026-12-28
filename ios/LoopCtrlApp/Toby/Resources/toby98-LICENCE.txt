@@ -1,0 +1,4 @@
+Toby Sans 98 (toby98.woff2, toby98-bold.woff2)
+Police pixel dérivée de ms_sans_serif.ttf du projet Wine, sous licence GNU LGPL 2.1 ou ultérieure.
+Source d'origine : https://gitlab.winehq.org/wine/wine (dossier fonts). Script de conversion : build/make-font.py.
+Texte de la licence : https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html

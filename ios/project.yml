@@ -1,0 +1,169 @@
+# Modifié pour Toby Bridge (voir NOTICE-TOBY.md).
+name: LoopCtrl
+options:
+  bundleIdPrefix: com.intelli
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+
+# Team and bundle-id prefix come from here, not from this file: each developer
+# has their own (see Config/Signing.xcconfig and Scripts/setup-signing.sh).
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+
+targets:
+  LoopCtrl:
+    type: application
+    platform: iOS
+    sources:
+      - path: LoopCtrlApp
+        excludes:
+          - Resources/DeviceChrome
+      - path: LoopCtrlKit
+      # Shared with the runner: one string table for both processes, so a phrase
+      # the user sees in a notification matches the one in the app.
+      - path: LoopCtrlUITests/Localized.swift
+      # Device Hub chrome renders, generated locally by
+      # Scripts/build-device-chrome.sh; kept out of git.
+      - path: LoopCtrlApp/Resources/DeviceChrome
+        type: folder
+        buildPhase: resources
+
+    dependencies:
+      # idevice (MIT) — the lockdown/RSD/image-mounter client that does the
+      # actual DDI mount and on-device pairing. Built from source by
+      # Scripts/build-idevice.sh with Patches/idevice applied, not committed.
+      - framework: Frameworks/IDevice.xcframework
+        embed: false
+      # The runner is not a separate app any more: the test bundle rides in
+      # PlugIns/ and InProcessRunner dlopens XCTest after the DDI mount.
+      - target: LoopCtrlUITests
+        embed: true
+        codeSign: true
+        copy:
+          destination: plugins
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(LOOPCTRL_BUNDLE_PREFIX).toby"
+        PRODUCT_NAME: LoopCtrl
+        INFOPLIST_KEY_CFBundleDisplayName: Toby
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "3.2.0"
+        CURRENT_PROJECT_VERSION: 1
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Toby s'appaire avec cet iPhone et lui parle par le tunnel local pour pouvoir utiliser tes apps."
+        # LSApplicationQueriesSchemes can't be expressed as an INFOPLIST_KEY_
+        # setting — Xcode only maps an allowlist of keys and drops this one
+        # silently — so it lives in a real plist that gets merged in. Without it
+        # iOS denies UIApplication.open() for these schemes with no error, which
+        # would break the Start button and the StikDebug shortcut.
+        INFOPLIST_FILE: LoopCtrlApp/Info.plist
+        INFOPLIST_KEY_NSCameraUsageDescription: "La caméra ne sert qu'à scanner une invitation de connexion (QR code)."
+        # XCTRunner's own LC_RPATHs. Nothing is linked through them at launch
+        # (the app does not link XCTest), so a missing DDI costs nothing; they
+        # resolve the test bundle's @rpath/XCTest.framework and
+        # @rpath/libXCTestSwiftSupport.dylib once the image is mounted.
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks /System/Developer/Library/Frameworks /System/Developer/usr/lib /Developer/Library/Frameworks /Developer/usr/lib"
+
+  LoopCtrlUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LoopCtrlUITests
+      - path: LoopCtrlKit
+      # The operating manual, bundled so GET /skill can serve it at runtime.
+      - path: SKILL.md
+        buildPhase: resources
+      # The reference client, served at GET /skill/examples/python so a caller
+      # can download a working v1-envelope implementation straight off the
+      # device instead of writing the crypto itself.
+      - path: Scripts/loopctrl_rpc.py
+        buildPhase: resources
+      # Static aarch64-musl CLI, served at GET /skill/examples/cli. Built for
+      # the Minis sandbox (Alpine arm64), whose minirootfs has no python3 — the
+      # reference client there would cost an `apk add` before the first call.
+      # Rebuild with `make -C cli build` (Docker or zig) and commit it.
+      - path: cli/loopctrl
+        buildPhase: resources
+      - path: cli/loopctrl.sh
+        buildPhase: resources
+      # License texts for the bundled CLI (musl) and the app's libraries.
+      - path: LoopCtrlApp/ThirdPartyNotices.txt
+        buildPhase: resources
+      # The Live Activity's state, which the runner starts and updates.
+      - path: LoopCtrlLiveActivity/RemoteActivityAttributes.swift
+    dependencies:
+      # The CoreDevice input backend (LoopCtrlKit/CoreDeviceInput.swift) calls
+      # the idevice FFI directly: tunnel → RSD → Indigo HID + displayservice
+      # gate, the DeviceHub path. Same framework the app links.
+      - framework: Frameworks/IDevice.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(LOOPCTRL_BUNDLE_PREFIX).toby.uitests"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_OBJC_BRIDGING_HEADER: LoopCtrlUITests/XCTestPrivate-Bridging-Header.h
+        # The server runs in THIS (runner) process, so the runner is the app that
+        # needs Local Network access. Declared here so the permission prompt has a
+        # rationale (raised via a LAN touch only when on Wi-Fi and remote is
+        # unreachable — skipped on cellular).
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Toby parle à cet iPhone par le réseau local."
+        TEST_HOST: ""
+  # Logic tests for LoopCtrlKit code that needs nothing from iOS (pairing
+  # request bookkeeping, remote service invites and connection state, the
+  # relay tunnel's framing and the screen stream's sealing). macOS, so they run without a simulator or device:
+  #   xcodebuild test -scheme LoopCtrlKitTests -destination platform=macOS
+  LoopCtrlKitTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "13.0"
+    sources:
+      - path: LoopCtrlKit/PairRequestLedger.swift
+      - path: LoopCtrlKit/RemoteInvite.swift
+      - path: LoopCtrlKit/RemoteService.swift
+      - path: LoopCtrlKit/SecureEnvelope.swift
+      - path: LoopCtrlKit/ScreenStreamWire.swift
+      - path: LoopCtrlKit/TunnelFrame.swift
+      - path: LoopCtrlKit/PageUpdate.swift
+      - path: LoopCtrlKit/BuildStamp.swift
+      - path: LoopCtrlKit/RemoteHTML.swift
+      - path: LoopCtrlKit/AppNameMatch.swift
+      - path: LoopCtrlKit/RemoteSession.swift
+      - path: LoopCtrlKit/RPCTypes.swift
+      - path: LoopCtrlKit/AuthManager.swift
+      - path: LoopCtrlKit/KeychainStore.swift
+      - path: LoopCtrlKit/TokenFileStore.swift
+      - path: LoopCtrlKit/BroadcastWire.swift
+      - path: LoopCtrlUITests/ObserveFormat.swift
+      - path: Tests/LoopCtrlKitTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "top.ebato.loopctrl.kittests"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+
+schemes:
+  LoopCtrl:
+    build:
+      targets:
+        LoopCtrl: all
+  LoopCtrlKitTests:
+    build:
+      targets:
+        LoopCtrlKitTests: [test]
+    test:
+      targets:
+        - LoopCtrlKitTests

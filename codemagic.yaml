@@ -1,0 +1,66 @@
+# Compilation sur les Mac de Codemagic (500 minutes gratuites par mois en compte perso).
+workflows:
+  iphone:
+    name: Toby iPhone (IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: ios
+    environment:
+      xcode: 27.2
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        DEVICE_ONLY: "1"
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/ios/Frameworks
+    scripts:
+      - name: Installer les outils
+        script: |
+          set -e
+          command -v xcodegen || brew install xcodegen
+          if ! command -v rustup; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          . "$HOME/.cargo/env" 2>/dev/null || true
+          rustup target add aarch64-apple-ios
+          printf 'DEVELOPMENT_TEAM =\n' > Config/Local.xcconfig
+      - name: Compiler l'app
+        script: |
+          . "$HOME/.cargo/env" 2>/dev/null || true
+          set -o pipefail
+          if ! make ipa UNSIGNED=1 EXTRA_BUILD_SETTINGS="CURRENT_PROJECT_VERSION=$BUILD_NUMBER" > build.log 2>&1; then
+            echo "===== ERREURS ====="
+            grep -E "error:|❌|🔴|\*\*\*" build.log | sort -u | head -60
+            echo "===== FIN DU JOURNAL ====="
+            tail -60 build.log
+            exit 1
+          fi
+          tail -5 build.log
+      - name: Vérifier et préparer l'IPA
+        script: |
+          set -e
+          Scripts/package-release.sh "$PWD/release"
+          unzip -l release/Toby.ipa > contenu.txt
+          grep -q "PlugIns/LoopCtrlUITests.xctest/" contenu.txt
+          grep -q "toby98.ttf" contenu.txt
+          ls -lh release
+    artifacts:
+      - release/Toby.ipa
+      - build.log
+  mac:
+    name: Toby Mac (DMG)
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: 27.2
+      node: 22
+    scripts:
+      - npm install
+      - npm test
+      - npm run engine:mac
+      - name: Autotest sur un vrai Mac
+        script: npm run test:real
+        ignore_failure: true
+      - npm run dist:mac
+    artifacts:
+      - dist/*.dmg

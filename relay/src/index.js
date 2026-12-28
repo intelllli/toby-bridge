@@ -38,7 +38,7 @@ export class Room extends DurableObject {
     }
     if (p === '/poll') return this.poll();
     if (p === '/result') { const b = await req.json(); return json({ ok: this.settle(b.id, b.result) }); }
-    if (p === '/health') { const on = this.online(); return json(on ? await this.ask({ t: 'call', name: 'health', arguments: {} }, 8000) : { ok: false, code: 'offline', error: 'PC hors ligne.' }); }
+    if (p === '/health') { const on = this.online(); return json(on ? await this.ask({ t: 'call', name: 'health', arguments: {} }, 8000) : { ok: false, code: 'offline', error: 'Appareil hors ligne.' }); }
     if (req.method !== 'POST') return json({ ok: false, error: 'POST attendu.' }, 405);
     let b; try { b = await req.json(); } catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON invalide.' } }, 400); }
     if (p === '/call') return json(await this.ask({ t: 'call', name: b.name, arguments: b.arguments || {} }));
@@ -53,12 +53,12 @@ export class Room extends DurableObject {
     if (rpc.method === 'initialize') return json({ jsonrpc: '2.0', id, result: { protocolVersion: rpc.params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'toby-bridge', version: '3' } } });
     if (rpc.method === 'ping') return json({ jsonrpc: '2.0', id, result: {} });
     if (rpc.method === 'tools/list') return json({ jsonrpc: '2.0', id, result: { tools: (await this.ctx.storage.get('tools')) || [] } });
-    return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: '{"ok":false,"code":"offline","error":"Le PC est éteint ou Toby Bridge est fermé."}' }], isError: true } });
+    return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: '{"ok":false,"code":"offline","error":"L’appareil est éteint ou Toby est fermé."}' }], isError: true } });
   }
   ask(msg, timeout = 120000) {
     msg.id = crypto.randomUUID();
     return new Promise((resolve) => {
-      const t = setTimeout(() => { this.pending.delete(msg.id); this.queue = this.queue.filter((q) => q.id !== msg.id); resolve({ ok: false, code: 'timeout', error: 'Le PC n’a pas répondu à temps.' }); }, timeout);
+      const t = setTimeout(() => { this.pending.delete(msg.id); this.queue = this.queue.filter((q) => q.id !== msg.id); resolve({ ok: false, code: 'timeout', error: 'L’appareil n’a pas répondu à temps.' }); }, timeout);
       this.pending.set(msg.id, { resolve, t, ws: false });
       const w = this.socket();
       if (w) { try { w.send(JSON.stringify(msg)); this.pending.get(msg.id).ws = true; return; } catch {} }
@@ -83,5 +83,5 @@ export class Room extends DurableObject {
   }
   webSocketClose() { this.lost(); }
   webSocketError() { this.lost(); }
-  lost() { if (this.socket()) return; for (const [id, p] of this.pending) if (p.ws) this.settle(id, { ok: false, code: 'dropped', error: 'Connexion au PC coupée pendant l’action : vérifie l’état avant de recommencer.' }); }
+  lost() { if (this.socket()) return; for (const [id, p] of this.pending) if (p.ws) this.settle(id, { ok: false, code: 'dropped', error: 'Connexion à l’appareil coupée pendant l’action : vérifie l’état avant de recommencer.' }); }
 }
