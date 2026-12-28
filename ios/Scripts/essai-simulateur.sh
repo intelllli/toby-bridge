@@ -35,7 +35,7 @@ journaux() { borne 20 cat "$(xcrun simctl get_app_container "$SIM" "$ID" data)"/
 
 dit "L'ancien code ferme-t-il l'app ?"
 TMP="$(mktemp -d)"; mkdir "$TMP/Ancien.app"
-cat > "$TMP/main.swift" <<'SWIFT'
+cat > "$TMP/Ancien.swift" <<'SWIFT'
 import SwiftUI
 import BackgroundTasks
 func dit(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
@@ -50,7 +50,7 @@ func dit(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
   var body: some Scene { WindowGroup { Text("Ancien") } }
 }
 SWIFT
-xcrun -sdk iphonesimulator swiftc -suppress-warnings -target arm64-apple-ios27.0-simulator -parse-as-library -Xlinker -headerpad -Xlinker 0x1000 -module-name Ancien "$TMP/main.swift" -o "$TMP/Ancien.app/Ancien"
+xcrun -sdk iphonesimulator swiftc -suppress-warnings -target arm64-apple-ios27.0-simulator -parse-as-library -Xlinker -headerpad -Xlinker 0x1000 -module-name Ancien "$TMP/Ancien.swift" -o "$TMP/Ancien.app/Ancien"
 cat > "$TMP/Ancien.app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.intelli.ancien.ABCDE12345</string><key>CFBundleExecutable</key><string>Ancien</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1</string><key>CFBundleVersion</key><string>1</string><key>UILaunchScreen</key><dict/><key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict><key>MinimumOSVersion</key><string>27.0</string>
