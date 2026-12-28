@@ -46,6 +46,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: paquets, merge-multiple: true }
-      - run: gh release create "$GITHUB_REF_NAME" paquets/* docs/Guide-Toby-Bridge.pdf --title "Toby Bridge ${GITHUB_REF_NAME#v}" --notes "Windows : .exe. Mac récent (puce M) : arm64. Mac Intel : x64. Le guide PDF peut être envoyé tel quel à ton Muse."
+      - run: |
+          gh release create "$GITHUB_REF_NAME" paquets/* docs/Guide-Toby-Bridge.pdf --title "Toby Bridge ${GITHUB_REF_NAME#v}" --notes "Windows : fichier .exe. Mac à puce M : arm64. Mac Intel : x64. Le guide PDF peut être envoyé tel quel à ton Muse."
         env:
           GH_TOKEN: ${{ github.token }}
