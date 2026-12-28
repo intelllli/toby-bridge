@@ -1,4 +1,4 @@
-# Compilation sur les Mac de Codemagic (500 minutes gratuites par mois en compte perso).
+# Compilation sur les Mac de Codemagic (250 minutes gratuites par mois en compte perso).
 workflows:
   iphone:
     name: Toby iPhone (IPA)
