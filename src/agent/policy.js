@@ -1,5 +1,6 @@
 'use strict';
-// Garde-fous. Deux modes : « complet » (tout le PC) et « liste » (liste blanche de la v2).
+// Accès, trois modes. « tout » : aucun filtre, aucune question. « demander » : les actions risquées attendent un accord
+// donné dans Muse. « liste » : quelques apps et commandes seulement.
 // Ce filtre attrape les accidents et les demandes douteuses ; ce n'est PAS un bac à sable.
 const path = require('node:path');
 const os = require('node:os');
@@ -9,7 +10,7 @@ const LIST_COMMANDS = new Set(['git', 'node', 'npm', 'npx', 'pnpm', 'yarn', 'dot
 const LIST_APPS = new Set(['vscode', 'explorer', 'notepad', 'teams', 'outlook']);
 const LIST_BLOCKED_TOOLS = new Set(['shell', 'job']);
 
-// Demande TOUJOURS confirmation, même si l'option est décochée
+// Accord demandé à chaque fois : jamais « pendant 1 h »
 const ALWAYS = [
   [/Set-MpPreference|Add-MpPreference|DisableRealtimeMonitoring|WinDefend|MpCmdRun|netsh\s+(advfirewall|firewall)|Set-NetFirewall|New-NetFirewall/i, 'touche à la protection de Windows'],
   [/lsass|mimikatz|sekurlsa|cmdkey|vaultcmd|CredEnumerate|Login Data|\\Microsoft\\(Credentials|Protect|Vault)|\breg(\.exe)?\s+save\b/i, 'touche aux mots de passe enregistrés'],
@@ -43,43 +44,44 @@ function insideHome(p) {
   const r = path.relative(HOME, p);
   return r === '' || (!r.startsWith('..') && !path.isAbsolute(r));
 }
-function checkText(text, settings) {
-  for (const [re, why] of ALWAYS) if (re.test(text)) return { ask: true, why };
-  if (settings.askRisky !== false) for (const [re, why] of RISKY) if (re.test(text)) return { ask: true, why };
+function modeOf(s) { return s.mode === 'tout' || s.mode === 'liste' ? s.mode : 'demander'; }
+function checkText(text) {
+  for (const [re, why] of ALWAYS) if (re.test(text)) return { ask: true, why, always: true };
+  for (const [re, why] of RISKY) if (re.test(text)) return { ask: true, why };
   return { ask: false };
 }
 // → { ok } | { ask, why, detail } | { deny }
 function check(tool, a, settings) {
-  const list = settings.mode === 'liste';
-  if (list && LIST_BLOCKED_TOOLS.has(tool)) return { deny: 'Terminal libre désactivé (mode Liste blanche). Change-le dans Toby Bridge, onglet Accès.' };
-  if (tool === 'shell') return { ...checkText(String(a.command || ''), settings), detail: String(a.command || '') };
+  const mode = modeOf(settings), list = mode === 'liste'; if (mode === 'tout') return { ok: true };
+  if (list && LIST_BLOCKED_TOOLS.has(tool)) return { deny: 'Terminal libre désactivé (mode Liste blanche). La personne peut changer de mode dans Toby Bridge, onglet Accès.' };
+  if (tool === 'shell') return { ...checkText(String(a.command || '')), detail: String(a.command || '') };
   if (tool === 'run_command') {
     const exe = path.basename(String(a.command || '')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
     if (list && !LIST_COMMANDS.has(exe)) return { deny: 'Commande hors liste blanche : ' + exe };
     const line = [a.command, ...(Array.isArray(a.args) ? a.args : [])].join(' ');
-    return { ...checkText(line, settings), detail: line };
+    return { ...checkText(line), detail: line };
   }
   if (tool === 'open_app') {
     const app = String(a.app || '').toLowerCase();
     if (list && !LIST_APPS.has(app)) return { deny: 'App hors liste blanche : ' + a.app };
     const line = [a.app, a.target, a.args].filter(Boolean).join(' ');
     if (/^\\\\|\.(ps1|vbs|js|hta|bat|cmd|scr|msi|reg|command|pkg|dmg|sh|scpt)$/i.test(String(a.target || a.app || '').trim())) return { ask: true, why: 'lance un script ou un installeur', detail: line };
-    return { ...checkText(line, settings), detail: line };
+    return { ...checkText(line), detail: line };
   }
   if (tool === 'download') {
     if (!/^https:\/\//i.test(String(a.url || ''))) return { deny: 'Téléchargement en https uniquement.' };
     if (/\.(exe|msi|bat|cmd|ps1|vbs|js|hta|scr|dll|dmg|pkg|sh|command|jar|reg|lnk)([?#\s]|$)/i.test(a.url + ' ' + (a.name || '')) || /\.(exe|msi|bat|cmd|ps1|dmg|pkg|sh|command)$/i.test(a.name || '')) return { ask: true, why: 'télécharge un programme', detail: a.url };
   }
-  if (tool === 'attach_file') { for (const f of [].concat(a.path || [])) if (SECRET_PATH.test(expand(f))) return { ask: true, why: 'envoie un fichier de secrets', detail: String(f) }; if (a.url) return check('download', a, settings); }
+  if (tool === 'attach_file' || tool === 'send_message') { for (const f of [].concat(a.path || [])) if (SECRET_PATH.test(expand(f))) return { ask: true, why: 'envoie un fichier de secrets', detail: String(f), always: true }; if (a.url) return check('download', a, settings); }
   if (tool === 'read_file' || tool === 'write_file' || tool === 'list_dir' || tool === 'find_files') {
     const p = expand(a.path);
-    if (SECRET_PATH.test(p)) return { ask: true, why: 'touche à un fichier de secrets', detail: p };
+    if (SECRET_PATH.test(p)) return { ask: true, why: 'touche à un fichier de secrets', detail: p, always: true };
     if (list && !insideHome(p)) return { deny: 'Hors de ton dossier utilisateur (mode Liste blanche).' };
     if (tool === 'write_file') {
       if (/[\\/]Startup[\\/]/i.test(p)) return { ask: true, why: 'ajoute un programme au démarrage', detail: p };
-      if (settings.askRisky !== false && !insideHome(p)) return { ask: true, why: 'écrit hors de ton dossier utilisateur', detail: p };
+      if (!insideHome(p)) return { ask: true, why: 'écrit hors de ton dossier utilisateur', detail: p };
     }
   }
   return { ok: true };
 }
-module.exports = { check, expand, insideHome, HOME };
+module.exports = { check, modeOf, expand, insideHome, HOME };

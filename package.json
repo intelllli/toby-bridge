@@ -1,6 +1,6 @@
 {
   "name": "toby-bridge",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "description": "Toby Bridge relie ton agent IA à ton ordinateur : il agit en arrière-plan pendant que tu travailles.",
   "author": "Nils",
   "private": true,

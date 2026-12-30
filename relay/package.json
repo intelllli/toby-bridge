@@ -1,1 +1,1 @@
-{ "name": "toby-bridge-relay", "private": true, "version": "3.0.0", "scripts": { "dev": "wrangler dev", "deploy": "wrangler deploy" }, "devDependencies": { "wrangler": "^4.0.0" } }
+{ "name": "toby-bridge-relay", "private": true, "version": "4.0.0", "scripts": { "dev": "wrangler dev", "deploy": "wrangler deploy" }, "devDependencies": { "wrangler": "^4.0.0" } }

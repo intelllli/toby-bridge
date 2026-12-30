@@ -23,19 +23,20 @@
 <div class="row end"><button id="file">Journal complet</button><button id="clear">Vider</button></div></section>
 <section class="page" id="acc">
 <fieldset><legend>Ce que Toby peut faire</legend>
-<label class="opt"><input type="radio" name="mode" value="complet"><span><b>Tout l'ordinateur</b><small>Toutes les apps, le terminal et les fichiers, avec tes droits (jamais administrateur).</small></span></label>
+<label class="opt"><input type="radio" name="mode" value="tout"><span><b>Tout autoriser</b><small>Muse fait tout avec tes droits, sans jamais rien te demander.</small></span></label>
+<label class="opt"><input type="radio" name="mode" value="demander"><span><b>Demander</b><small>Avant de supprimer, installer, éteindre… une carte s'affiche dans Muse.</small></span></label>
 <label class="opt"><input type="radio" name="mode" value="liste"><span><b>Liste blanche</b><small>Quelques commandes et apps choisies, dans ton dossier utilisateur.</small></span></label></fieldset>
-<fieldset><legend>Garde-fous</legend>
-<label class="opt"><input type="checkbox" data-k="askRisky"><span>Me demander avant une action risquée<small>Supprimer, installer, éteindre, toucher au registre…</small></span></label>
+<fieldset><legend>Comportement</legend>
 <label class="opt"><input type="checkbox" data-k="flash"><span>Bascule éclair en dernier recours<small>Si une app refuse l'écriture invisible : 0,1 s devant, quand tu ne tapes pas.</small></span></label></fieldset>
 <fieldset><legend>Option</legend><label class="opt"><input type="checkbox" data-k="web"><span>Ajouter un navigateur caché réservé à Toby<small>Inutile si Toby utilise déjà le tien avec son extension.</small></span></label></fieldset>
-<div class="row"><img src="img/warn.png" width="32" height="32" alt=""><span>Mots de passe enregistrés et antivirus : Toby demande toujours, même si les garde-fous sont décochés.</span></div>
+<div class="row"><img src="img/warn.png" width="32" height="32" alt=""><span id="modenote"></span></div>
 </section>
 <section class="page" id="rel">
 <fieldset><legend>Adresse du relais</legend><div class="row"><input type="text" id="url" spellcheck="false" class="grow"><button id="apply">Appliquer</button></div><p id="relmsg" style="margin:8px 0 0"></p></fieldset>
 <fieldset><legend>Jeton secret</legend><div class="row"><img src="img/key.png" width="32" height="32" alt=""><span class="grow">Il donne accès à cet ordinateur : colle-le uniquement dans la fenêtre sécurisée de Muse. Effacé du presse-papiers après 90 s.</span></div>
 <div class="row" style="margin-top:10px"><button id="copy" style="width:130px">Copier le jeton</button><button id="regen" style="width:130px">Nouveau jeton…</button><span id="tokmsg"></span></div></fieldset>
-<fieldset><legend>Assistant</legend><div class="row"><img src="img/tray-32.png" width="32" height="32" alt=""><span class="grow">Crée ton relais gratuit et connecte ton Muse, étape par étape.</span><button id="wiz" class="def" style="width:130px">Lancer…</button></div></fieldset>
+<fieldset><legend>Consignes pour Muse</legend><div class="row"><img src="img/log.png" width="32" height="32" alt=""><span class="grow">À coller dans Muse après chaque mise à jour, ou si tu changes l'accès.</span><button id="rules" style="width:130px">Copier</button></div></fieldset>
+<fieldset><legend>Assistant</legend><div class="row"><img src="img/tray-32.png" width="32" height="32" alt=""><span class="grow" id="wiztxt"></span><button id="wiz" class="def" style="width:130px">Lancer…</button></div></fieldset>
 </section>
 <section class="page" id="dia"><div>Toby pilote une petite fenêtre témoin cachée derrière les tiennes et vérifie chaque résultat, sur cet ordinateur.</div><div class="sunk" id="test"><table><colgroup><col style="width:28px"><col style="width:178px"><col><col style="width:62px"></colgroup><tbody></tbody></table></div><div class="bar"><i id="prog"></i></div><div class="row"><span class="grow" id="testmsg"></span><button id="run" style="width:130px">Lancer le test</button></div></section>
 <div class="status"><span class="grow" id="s1"></span><span id="s2" style="width:120px"></span><span id="s3" style="width:62px"></span></div>

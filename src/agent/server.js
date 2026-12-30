@@ -15,7 +15,7 @@ function startServer({ port = 9477, token, agent, version, onError }) {
     req.on('data', (c) => { n += c.length; if (n > 4e6) req.destroy(); else parts.push(c); });
     req.on('end', async () => {
       let rpc; try { rpc = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON invalide.' } }); }
-      const r = await mcp.handle(rpc, { tools: agent.tools(), version, call: (a, b) => agent.call(a, b) }); r ? send(200, r) : send(202);
+      const r = await mcp.handle(rpc, { tools: agent.tools(), version, mode: agent.mode?.(), call: (a, b) => agent.call(a, b) }); r ? send(200, r) : send(202);
     });
   });
   srv.on('error', (e) => onError?.(e)); srv.listen(port, '127.0.0.1'); return srv;

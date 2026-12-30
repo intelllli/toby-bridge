@@ -301,13 +301,19 @@ static bool unminimizeBehind(HWND h) {
   Sleep(60);
   return true;
 }
+static std::atomic<DWORD> g_ownTick{0};               // nos propres frappes ne comptent pas comme les tiennes
 static bool forceForeground(HWND h) {
-  if (GetForegroundWindow() == h) return true;
-  DWORD me = GetCurrentThreadId(), fgT = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
-  bool at = fgT && fgT != me && AttachThreadInput(me, fgT, TRUE);
-  SetForegroundWindow(h);
-  if (at) AttachThreadInput(me, fgT, FALSE);
-  for (int i = 0; i < 20 && GetForegroundWindow() != h; i++) Sleep(5);
+  h = GetAncestor(h, GA_ROOT);
+  for (int t = 0; t < 4; t++) {
+    HWND now = GetForegroundWindow(); if (now == h) return true;
+    DWORD me = GetCurrentThreadId(), fgT = GetWindowThreadProcessId(now, nullptr);
+    bool at = fgT && fgT != me && !IsHungAppWindow(now) && AttachThreadInput(me, fgT, TRUE);
+    // Windows ne laisse passer devant que le dernier programme à avoir envoyé une entrée : on envoie un mouvement nul
+    if (t) { INPUT i{}; i.type = INPUT_MOUSE; SendInput(1, &i, sizeof i); g_ownTick = GetTickCount(); }
+    SetForegroundWindow(h); if (t > 1) BringWindowToTop(h);
+    if (at) AttachThreadInput(me, fgT, FALSE);
+    for (int i = 0; i < 24 && GetForegroundWindow() != h; i++) Sleep(5);
+  }
   return GetForegroundWindow() == h;
 }
 // Surveille le premier plan : si l'action a fait surgir une fenêtre, on rend la main à l'utilisateur.
@@ -554,8 +560,9 @@ static int score(const El& e, const Query& q) {
   return s;
 }
 static bool pick(std::vector<El>& v, const Query& q, El& out) {
-  std::vector<std::pair<int, int>> r;
-  for (int i = 0; i < (int)v.size(); i++) { int s = score(v[i], q); if (s > 0) r.push_back({-s, i}); }
+  std::vector<std::pair<int, int>> r; LONG big = 1; auto area = [](const El& e) { return std::max<LONG>(0, e.r.right - e.r.left) * std::max<LONG>(0, e.r.bottom - e.r.top); };
+  bool plain = q.forText && q.name.empty(); if (plain) for (auto& e : v) if (score(e, q) > 0) big = std::max(big, area(e));
+  for (int i = 0; i < (int)v.size(); i++) { int s = score(v[i], q); if (s > 0) r.push_back({-s - (plain ? (int)(15.0 * area(v[i]) / big) : 0), i}); }
   if ((int)r.size() < q.nth) return false;
   std::stable_sort(r.begin(), r.end(), [](auto& a, auto& b) { return a.first < b.first; });
   out = v[r[q.nth - 1].second];
@@ -563,16 +570,18 @@ static bool pick(std::vector<El>& v, const Query& q, El& out) {
 }
 static El resolve(const json& a, bool forText, HWND* winOut = nullptr) {
   if (has(a, "ref")) {
-    W r = str(a, "ref"); int id = 0;
+    W r = str(a, "ref"); int id = 0; El e;
     try { id = std::stoi(!r.empty() && (r[0] == L'e' || r[0] == L'E') ? r.substr(1) : r); } catch (...) {}
-    std::lock_guard<std::mutex> l(g_refM);
-    auto it = g_refs.find(id);
-    if (it == g_refs.end()) fail("Référence inconnue ou périmée, refais ui_snapshot.", "stale_ref");
-    El e = it->second;
+    { std::lock_guard<std::mutex> l(g_refM); auto it = g_refs.find(id); if (it == g_refs.end()) fail("Référence inconnue ou périmée : vise l'élément par son nom.", "stale_ref"); e = it->second; }
     if (!IsWindow(e.top)) fail("La fenêtre de cet élément est fermée.", "stale_ref");
     if (g_ownPids.count(winPid(e.top))) fail("Fenêtre protégée.", "own_window");
     CONTROLTYPEID t = 0;
-    if (!e.el ? !IsWindow(e.ctl) : FAILED(e.el->get_CurrentControlType(&t))) fail("Cet élément n'existe plus, refais ui_snapshot.", "stale_ref");
+    if (!e.el ? !IsWindow(e.ctl) : FAILED(e.el->get_CurrentControlType(&t))) {
+      // L'app a redessiné son interface : on retrouve le même élément, à condition qu'il n'y en ait qu'un
+      std::vector<El> same; for (int i = 0; i < 6 && same.empty() && !e.name.empty(); i++) { if (i) Sleep(60); for (auto& x : collect(e.top)) if (x.type == e.type && x.name == e.name) same.push_back(x); }
+      if (same.size() != 1) fail("Cet élément n'existe plus : vise-le par son nom.", "stale_ref");
+      e = same[0]; std::lock_guard<std::mutex> l(g_refM); g_refs[id] = e;
+    }
     RECT rc; if (e.el ? SUCCEEDED(e.el->get_CurrentBoundingRectangle(&rc)) : GetWindowRect(e.ctl, &rc)) e.r = rc;
     HWND ro = GetAncestor(e.top, GA_ROOTOWNER);
     g_last = ro ? ro : e.top; if (winOut) *winOut = e.top;
@@ -661,7 +670,6 @@ static LPARAM keyLp(WORD vk, bool up) {
   LPARAM lp = 1 | ((LPARAM)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16) | (extKey(vk) ? 1 << 24 : 0);
   return up ? lp | (LPARAM)0xC0000000u : lp;
 }
-static std::atomic<DWORD> g_ownTick{0};               // nos propres frappes ne comptent pas comme les tiennes
 static void sendKeys(const Keys& k) {
   std::vector<INPUT> in;
   auto add = [&](WORD v, bool up) { INPUT i{}; i.type = INPUT_KEYBOARD; i.ki.wVk = v; i.ki.wScan = (WORD)MapVirtualKeyW(v, MAPVK_VK_TO_VSC); i.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (extKey(v) ? KEYEVENTF_EXTENDEDKEY : 0); in.push_back(i); };
@@ -687,19 +695,34 @@ static bool sendText(const W& t, HWND must) {
   return true;
 }
 static DWORD idleMs() { LASTINPUTINFO l{sizeof l, 0}; GetLastInputInfo(&l); if (g_ownTick && (LONG)(l.dwTime - g_ownTick) <= 40) return 100000; return GetTickCount() - l.dwTime; }
+// Touche ou bouton enfoncé en ce moment, ou pressé depuis le dernier appel
+static bool userActive() { bool any = false; for (int v = 1; v < 255; v++) if (GetAsyncKeyState(v) & 0x8001) any = true; return any; }
+// Attend un creux dans ta frappe. Bouger la souris ne bloque pas : seuls les touches et les clics comptent.
+static double waitQuiet(double max) {
+  double t0 = nowMs(), last = t0; if (idleMs() >= 600) return 0;
+  userActive();
+  for (;;) {
+    if (userActive()) last = nowMs();
+    if (nowMs() - last >= (nowMs() - t0 < 5000 ? 600 : 320) || idleMs() >= 600) return nowMs() - t0;
+    if (g_cancel) fail("Annulé.", "cancelled");
+    if (nowMs() - t0 > max) fail("Tu tapes en ce moment : je n'ai pas pris le clavier.", "user_busy");
+    Sleep(12);
+  }
+}
 // Bascule éclair : attend une pause de l'utilisateur, passe devant quelques dizaines de ms, rend la main.
 static json flash(HWND top, const std::function<void()>& work) {
   std::lock_guard<std::mutex> lk(g_physM);
-  double t0 = nowMs(), end = t0 + 15000;
-  while (idleMs() < 700) { if (g_cancel) fail("Annulé.", "cancelled"); if (nowMs() > end) fail("Tu es en train d'utiliser le PC : bascule éclair reportée.", "user_busy"); Sleep(40); }
-  double waited = nowMs() - t0;
+  int cl = 0; DwmGetWindowAttribute(top, DWMWA_CLOAKED, &cl, sizeof cl);
+  if (cl == 2) fail("Cette fenêtre est sur un autre bureau virtuel : passer devant changerait ton écran.", "other_desktop");
+  double waited = waitQuiet(12000);
   HWND prev = GetForegroundWindow();
   bool same = prev == top; g_flash = true; struct R { ~R() { g_flash = false; } } r_;
   double t1 = nowMs();
   if (!forceForeground(top)) fail("Windows a refusé la bascule éclair.", "denied");
   std::string err, code;
   try { work(); } catch (Fail& f) { err = f.msg; code = f.code; }
-  bool back = same || !prev || forceForeground(prev);
+  bool back = same || !prev || !IsWindow(prev) || forceForeground(prev);
+  userActive();                                        // nos propres touches ne doivent pas passer pour les tiennes
   if (!err.empty()) fail(err, code);
   return {{"ms", (int)(nowMs() - t1)}, {"waitedMs", (int)waited}, {"handedBack", back}};
 }
@@ -707,9 +730,11 @@ static json flash(HWND top, const std::function<void()>& work) {
 // ---------- frappe fantôme ----------
 // On se rattache à la file d'entrée de l'app visée et on y place le focus INTERNE : elle se croit active,
 // alors que ta fenêtre reste devant et que ton clavier continue d'aller chez toi. L'état Ctrl/Maj n'est modifié que pour elle.
-static std::mutex g_ghostM; static std::set<W> g_ghostKo;            // apps où ça ne marche pas : on ne réessaie pas à chaque fois
-static bool ghostKo(const W& k) { std::lock_guard<std::mutex> l(g_ghostM); return g_ghostKo.count(k) > 0; }
-static void ghostFail(const W& k) { std::lock_guard<std::mutex> l(g_ghostM); g_ghostKo.insert(k); }
+// Deux échecs de suite dans une app : on commence par une autre méthode pendant 5 minutes, puis on réessaie.
+static std::mutex g_ghostM; static std::map<W, std::pair<int, double>> g_ghostKo;
+static bool ghostKo(const W& k) { std::lock_guard<std::mutex> l(g_ghostM); auto i = g_ghostKo.find(k); return i != g_ghostKo.end() && i->second.first > 1 && nowMs() < i->second.second; }
+static std::set<W> g_ghostOk; static bool ghostGood(const W& k) { std::lock_guard<std::mutex> l(g_ghostM); return g_ghostOk.count(k) > 0; }
+static void ghostMark(const W& k, bool ok) { std::lock_guard<std::mutex> l(g_ghostM); if (ok) { g_ghostKo.erase(k); g_ghostOk.insert(k); } else { auto& x = g_ghostKo[k]; x.first++; x.second = nowMs() + 300000; } }
 static HWND renderHost(HWND top, const RECT* r) {
   struct C { const RECT* r; HWND best; LONG ar; } c{r, nullptr, 0};
   EnumChildWindows(top, [](HWND h, LPARAM lp) -> BOOL {
@@ -752,6 +777,7 @@ struct Ghost {
 };
 
 // ---------- actions ----------
+static void setField(HWND top, const El* e);
 static W readValue(const El& e) {
   if (!e.el) return e.pwd ? L"" : ctlText(e.ctl);
   Com<IUIAutomationValuePattern> vp;
@@ -834,114 +860,295 @@ static json opClick(const json& a) {
     if (e.r.right <= e.r.left) fail("Élément sans position ni action : " + u8(e.name), "no_action");
     postClick(e.top, {(e.r.left + e.r.right) / 2, (e.r.top + e.r.bottom) / 2}, right, dbl, e.ctl); how = "message";
   }
-  Sleep(15); fg.check();
+  Sleep(15); fg.check(); setField(GetAncestor(e.top, GA_ROOT), nullptr);
   json o = {{"how", how}, {"element", elJson(e)}}; fg.put(o);
   return o;
 }
-// Texte réellement affiché dans un champ : valeur, motif texte, valeur MSAA, puis textes enfants (éditeurs riches)
-static W readDeep(const El& e) {
-  W a = readValue(e); if (!e.el || e.pwd) return a;
-  auto l = pat<IUIAutomationLegacyIAccessiblePattern>(e.el, UIA_LegacyIAccessiblePatternId, IID_IUIAutomationLegacyIAccessiblePattern);
-  if (l) { BSTR b = nullptr; if (SUCCEEDED(l->get_CurrentValue(&b)) && b) { a += L" " + W(b, SysStringLen(b)); SysFreeString(b); } }
-  auto cr = cacheReq(); Com<IUIAutomationCondition> c; g_uia->CreateTrueCondition(c.out()); Com<IUIAutomationElementArray> ar;
-  if (c && SUCCEEDED(e.el->FindAllBuildCache(TreeScope_Descendants, c.p, cr.p, ar.out())) && ar) { int n = 0; ar->get_Length(&n); for (int i = 0; i < n && i < 200; i++) { Com<IUIAutomationElement> x; BSTR b = nullptr; if (SUCCEEDED(ar->GetElement(i, x.out())) && x && SUCCEEDED(x->get_CachedName(&b)) && b) { a += L" " + W(b, SysStringLen(b)); SysFreeString(b); } } }
+// ---------- presse-papiers prêté ----------
+// Le tien est mis de côté, le nôtre est proposé « à la demande » : on sait ainsi quand l'app l'a vraiment lu,
+// et on ne rend le tien qu'après. Marqué privé : ni l'historique Win+V ni la synchro cloud ne le gardent.
+static void putClip(UINT f, const void* d, size_t n) { HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n); if (!g) return; memcpy(GlobalLock(g), d, n); GlobalUnlock(g); if (!SetClipboardData(f, g)) GlobalFree(g); }
+static void privateClip() {
+  static const UINT ex = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing"), hi = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"), cl = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+  DWORD no = 0; putClip(ex, &no, 4); putClip(hi, &no, 4); putClip(cl, &no, 4);
+}
+static bool openClip(HWND w) { for (int i = 0; i < 40; i++) { if (OpenClipboard(w)) return true; Sleep(12); } return false; }
+struct ClipSave {
+  std::vector<std::pair<UINT, std::vector<BYTE>>> v; bool ok = false;
+  void take(HWND w) {
+    if (!openClip(w)) return; ok = true; size_t tot = 0; double end = nowMs() + 1500;
+    std::vector<UINT> all, first = {CF_UNICODETEXT, CF_HDROP, RegisterClipboardFormatW(L"HTML Format"), RegisterClipboardFormatW(L"PNG"), CF_DIB};
+    for (UINT f = 0; (f = EnumClipboardFormats(f));) all.push_back(f);
+    std::stable_sort(all.begin(), all.end(), [&](UINT a, UINT b) { auto r = [&](UINT x) { return std::find(first.begin(), first.end(), x) - first.begin(); }; return r(a) < r(b); });
+    for (UINT f : all) {
+      if (f == CF_BITMAP || f == CF_PALETTE || f == CF_ENHMETAFILE || f == CF_METAFILEPICT || f == CF_OWNERDISPLAY || (f >= CF_DSPTEXT && f <= CF_GDIOBJLAST)) continue;
+      wchar_t nm[80] = L""; if (f >= 0xC000) GetClipboardFormatNameW(f, nm, 80); if (!wcscmp(nm, L"DataObject") || !wcscmp(nm, L"Ole Private Data")) continue;
+      if (nowMs() > end) break;                          // Excel et consorts fabriquent chaque format à la demande : on garde l'essentiel
+      HANDLE h = GetClipboardData(f); if (!h) continue; SIZE_T n = GlobalSize(h); if (!n || tot + n > (64u << 20)) continue; tot += n;
+      if (void* p = GlobalLock(h)) { v.push_back({f, std::vector<BYTE>((BYTE*)p, (BYTE*)p + n)}); GlobalUnlock(h); }
+    }
+    CloseClipboard();
+  }
+  void give(HWND w) { if (!ok || !openClip(w)) return; EmptyClipboard(); for (auto& e : v) putClip(e.first, e.second.data(), e.second.size()); if (!v.empty()) privateClip(); CloseClipboard(); }
+};
+struct Clip {
+  std::vector<W> files; W text; std::mutex m; std::atomic<int> reads{0}; std::atomic<bool> stop{false}, up{false}, dead{false}; std::atomic<HWND> w{nullptr}; std::thread th; ClipSave keep;
+  void render(UINT f) {
+    std::lock_guard<std::mutex> l(m);
+    if (f == CF_UNICODETEXT) putClip(f, text.c_str(), (text.size() + 1) * 2);
+    else if (f == CF_HDROP) { std::vector<BYTE> d(sizeof(DROPFILES)); for (auto& x : files) { auto* p = (const BYTE*)x.c_str(); d.insert(d.end(), p, p + (x.size() + 1) * 2); } d.push_back(0); d.push_back(0); auto* h = (DROPFILES*)d.data(); h->pFiles = sizeof(DROPFILES); h->fWide = TRUE; putClip(CF_HDROP, d.data(), d.size()); }
+    reads++;
+  }
+  bool offer() {
+    if (!openClip(w)) return false; EmptyClipboard(); reads = 0;
+    if (files.empty()) SetClipboardData(CF_UNICODETEXT, nullptr); else { SetClipboardData(CF_HDROP, nullptr); DWORD ef = DROPEFFECT_COPY; putClip(RegisterClipboardFormatW(L"Preferred DropEffect"), &ef, 4); }
+    privateClip(); CloseClipboard(); return true;
+  }
+  static LRESULT CALLBACK proc(HWND h, UINT u, WPARAM wp, LPARAM lp) {
+    auto* c = (Clip*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    if (c && u == WM_RENDERFORMAT) { c->render((UINT)wp); return 0; }
+    if (c && u == WM_APP + 1) return c->offer() ? 1 : 0;
+    return DefWindowProcW(h, u, wp, lp);
+  }
+  void run() {
+    static std::once_flag f; std::call_once(f, [] { WNDCLASSW k{}; k.lpfnWndProc = proc; k.hInstance = GetModuleHandleW(nullptr); k.lpszClassName = L"TobyClip"; RegisterClassW(&k); });
+    HWND h = CreateWindowExW(0, L"TobyClip", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr); if (!h) { dead = true; return; }
+    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)this); w = h; keep.take(h); up = true; MSG g;
+    while (!stop) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 15, QS_ALLINPUT); while (PeekMessageW(&g, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&g); }
+    if (GetClipboardOwner() == h) keep.give(h);          // si tu as copié quelque chose entre-temps, c'est ta copie qui reste
+    SetWindowLongPtrW(h, GWLP_USERDATA, 0); DestroyWindow(h);
+  }
+  bool put(const W& t) {
+    if (!th.joinable()) { th = std::thread([this] { run(); }); for (int i = 0; i < 600 && !up && !dead; i++) Sleep(5); }
+    if (!up) return false; { std::lock_guard<std::mutex> l(m); text = t; }
+    DWORD_PTR r = 0; return SendMessageTimeoutW(w, WM_APP + 1, 0, 0, SMTO_NORMAL, 1500, &r) && r;
+  }
+  bool taken(int ms) { double end = nowMs() + ms; while (!reads && nowMs() < end) Sleep(8); return reads > 0; }
+  ~Clip() { stop = true; if (th.joinable()) th.join(); }
+};
+
+// ---------- champs de texte ----------
+// Écrire suit toujours le même cycle : lire, remplacer en une fois, relire. On ne passe à une autre méthode
+// que si le contenu réel est connu : c'est ce qui empêche un texte d'arriver deux fois.
+static std::mutex g_writeM;
+static W bare(const W& s) { W o; for (wchar_t c : norm(s)) if (iswalnum(c)) o += c; return o; }
+static W squash(const W& s) { W o; for (wchar_t c : norm(s)) if (c > L' ' && c != 0xFE0F && c != 0x200D && c != 0x200B && c != 0xFEFF) o += c; return o; }
+static W tidy(const W& s) {
+  W o; for (wchar_t c : s) if (c != 0x200B && c != 0x200C && c != 0x2060 && c != 0xFEFF && c != 0xAD) o += c == 0xA0 ? L' ' : c;
+  while (!o.empty() && (o.back() == L'\n' || o.back() == L'\r' || o.back() == L' ')) o.pop_back(); return o;
+}
+static bool hasKids(const El& e) { Com<IUIAutomationCondition> c; Com<IUIAutomationElement> k; if (e.el) g_uia->CreateTrueCondition(c.out()); return c && SUCCEEDED(e.el->FindFirst(TreeScope_Children, c.p, k.out())) && k; }
+// Textes affichés à l'intérieur d'un champ, avec le strict minimum de propriétés : c'est relu en boucle
+static W innerText(const El& e) {
+  W a; Com<IUIAutomationCacheRequest> cr; Com<IUIAutomationCondition> c; Com<IUIAutomationElementArray> ar; g_uia->CreateTrueCondition(c.out());
+  if (!c || FAILED(g_uia->CreateCacheRequest(cr.out())) || !cr) return a; cr->AddProperty(UIA_NamePropertyId); cr->AddProperty(UIA_ControlTypePropertyId); cr->put_AutomationElementMode(AutomationElementMode_None);
+  if (FAILED(e.el->FindAllBuildCache(TreeScope_Descendants, c.p, cr.p, ar.out())) || !ar) return a; int n = 0; ar->get_Length(&n);
+  for (int i = 0; i < n && i < 2000; i++) { Com<IUIAutomationElement> x; CONTROLTYPEID t = 0; BSTR b = nullptr; if (FAILED(ar->GetElement(i, x.out())) || !x || FAILED(x->get_CachedControlType(&t)) || t != UIA_TextControlTypeId) continue; if (SUCCEEDED(x->get_CachedName(&b)) && b) { if (SysStringLen(b)) a += (a.empty() ? L"" : L"\n") + W(b, SysStringLen(b)); SysFreeString(b); } }
   return a;
 }
-static W bare(const W& s) { W o; for (wchar_t c : norm(s)) if (iswalnum(c)) o += c; return o; }
-// 1 = texte bien là, 0 = autre chose, -1 = champ illisible. Tolère espaces, émojis convertis, ponctuation corrigée par l'app.
-static int check(const El& e, const W& want, int ms = 700) {
-  W n = bare(want), raw = norm(want), last; if (raw.empty()) return 1; double end = nowMs() + ms;
-  for (int i = 0;; i++) {
-    W v = readDeep(e), b = bare(v); last = b;
-    if (n.empty() ? norm(v).find(raw) != W::npos : b.find(n) != W::npos) return 1;
-    if (n.size() > 24 && b.find(n.substr(0, n.size() * 2 / 5)) != W::npos && b.find(n.substr(n.size() * 3 / 5)) != W::npos) return 1;
-    if (nowMs() > end) break; Sleep(i < 4 ? 20 : 50);
-  }
-  return last.empty() ? -1 : 0;
+// Ce que le champ contient vraiment. Le texte d'invite (« Taper un message ») compte comme vide.
+static W content(const El& e) {
+  if (!e.el) return tidy(ctlText(e.ctl));
+  W v = tidy(readValue(e));
+  if (v.empty()) { VARIANT p; VariantInit(&p); if (SUCCEEDED(e.el->GetCurrentPropertyValue(UIA_ValueValuePropertyId, &p)) && p.vt == VT_BSTR && p.bstrVal) v = tidy(W(p.bstrVal, SysStringLen(p.bstrVal))); VariantClear(&p); }
+  if (v.empty()) { auto l = pat<IUIAutomationLegacyIAccessiblePattern>(e.el, UIA_LegacyIAccessiblePatternId, IID_IUIAutomationLegacyIAccessiblePattern); BSTR b = nullptr; if (l && SUCCEEDED(l->get_CurrentValue(&b)) && b) { v = tidy(W(b, SysStringLen(b))); SysFreeString(b); } }
+  if (v.empty()) v = tidy(innerText(e));
+  if (!v.empty() && !e.name.empty() && norm(v) == norm(e.name)) v.clear();
+  return v;
 }
-static bool filled(const El& e, const W& want) { return check(e, want, 260) == 1; }
+enum { NON = 0, OUI = 1, DEUX = 2, MELANGE = 3 };
+static size_t countOf(const W& h, const W& n) { size_t c = 0, i = 0; while (!n.empty() && (i = h.find(n, i)) != W::npos) { c++; i += n.size(); } return c; }
+// Tolère ce que les apps corrigent d'elles-mêmes (espaces, accents, ponctuation), jamais un texte en double ni un reste d'ancien texte.
+static int compare(const W& got, const W& want) {
+  W g = bare(got), w = bare(want);
+  if (w.empty()) { g = squash(got); w = squash(want); if (w.empty()) return g.empty() ? OUI : NON; }
+  if (g == w) return OUI;
+  size_t n = countOf(g, w); if (n > 1) return DEUX; if (n == 1) return MELANGE;
+  size_t k = w.size() * 2 / 5;
+  if (w.size() > 24 && g.size() * 10 >= w.size() * 9 && g.size() * 10 <= w.size() * 11 && countOf(g, w.substr(0, k)) == 1 && countOf(g, w.substr(w.size() - k)) == 1) return OUI;
+  return NON;
+}
+// Suit le champ jusqu'à deux lectures identiques et justes. Tant que le contenu bouge, l'app travaille : on attend.
+static int settle(const El& e, const W& want, int quiet, int max, W& got) {
+  double t0 = nowMs(), moved = t0; bool first = true, sure = false; W prev;
+  for (int i = 0;; i++) {
+    got = content(e); int c = compare(got, want);
+    if (c == OUI) { if (sure) return c; sure = true; Sleep(60); continue; }
+    sure = false; if (first || got != prev) { if (!first) moved = nowMs(); prev = got; first = false; }
+    if (nowMs() - moved > quiet || nowMs() - t0 > max || g_cancel) return c;
+    Sleep(i < 6 ? 15 : 40);
+  }
+}
+static void trace(const std::string& m) { static bool on = getenv("TOBY_TRACE") != nullptr; if (on) emit({{"event", "trace"}, {"t", (int)nowMs() % 1000000}, {"m", m}}); }
+static bool focused(const El& e) {
+  if (!e.el) { GUITHREADINFO g{}; g.cbSize = sizeof g; return GetGUIThreadInfo(GetWindowThreadProcessId(e.ctl, nullptr), &g) && g.hwndFocus == e.ctl; }
+  BOOL k = FALSE; if (SUCCEEDED(e.el->get_CurrentHasKeyboardFocus(&k)) && k) return true;
+  auto l = pat<IUIAutomationLegacyIAccessiblePattern>(e.el, UIA_LegacyIAccessiblePatternId, IID_IUIAutomationLegacyIAccessiblePattern); DWORD st = 0;
+  return l && SUCCEEDED(l->get_CurrentState(&st)) && (st & 4 /* STATE_SYSTEM_FOCUSED */);
+}
+static HWND keyHost(const El& e) {
+  if (!e.el) return e.ctl; if (isChromium(e.top)) { HWND r = renderHost(e.top, &e.r); if (r) return r; }
+  UIA_HWND n = nullptr; e.el->get_CurrentNativeWindowHandle(&n); return n ? (HWND)n : e.top;
+}
+// Les mêmes gestes, soit fantômes (l'app reste derrière), soit réels (pendant une bascule éclair)
+struct Hands {
+  Ghost* g; HWND top;
+  void key(const Keys& k) { if (g) { g->key(k); return; } if (GetForegroundWindow() != top) fail("Interrompu : tu as repris la main.", "user_busy"); sendKeys(k); Sleep(14); }
+  void text(const W& t) { if (g) g->text(t); else if (!sendText(t, top)) fail("Interrompu : tu as repris la main.", "user_busy"); }
+  void wait() { if (g) g->sync(); else Sleep(20); }
+};
+static bool takeFocus(const El& e, Hands& h) {
+  auto ok = [&](int ms) { double end = nowMs() + ms; do { if (focused(e)) return true; Sleep(12); } while (nowMs() < end); return false; };
+  trace(std::string("takeFocus ") + (h.g ? "ghost" : "front") + " déjà=" + (focused(e) ? "1" : "0"));
+  if (focused(e) && !h.g) return true;
+  if (!h.g && e.el && SUCCEEDED(e.el->SetFocus()) && ok(150)) return true;
+  if (e.el) { auto l = pat<IUIAutomationLegacyIAccessiblePattern>(e.el, UIA_LegacyIAccessiblePatternId, IID_IUIAutomationLegacyIAccessiblePattern); if (l && SUCCEEDED(l->Select(1 /* SELFLAG_TAKEFOCUS */))) { h.wait(); bool k = ok(180); trace(std::string("accSelect -> ") + (k ? "1" : "0")); if (k) return true; } else trace("accSelect impossible"); }
+  RECT r = e.r; if (e.el) e.el->get_CurrentBoundingRectangle(&r); if (r.right <= r.left) return focused(e);
+  postClick(e.top, {std::min(r.left + 40, (r.left + r.right) / 2), (r.top + r.bottom) / 2}, false, false, h.g ? keyHost(e) : e.ctl); h.wait(); bool k = ok(250); trace(std::string("clic -> ") + (k ? "1" : "0") + " en " + std::to_string(r.left) + "," + std::to_string(r.top) + "," + std::to_string(r.right) + "," + std::to_string(r.bottom)); return k;
+}
+static void selectAll(const El& e, Hands& h) {
+  if (e.el) {
+    auto tp = pat<IUIAutomationTextPattern>(e.el, UIA_TextPatternId, IID_IUIAutomationTextPattern); Com<IUIAutomationTextRange> r;
+    if (tp && SUCCEEDED(tp->get_DocumentRange(r.out())) && r && SUCCEEDED(r->Select())) {
+      W all = bare(content(e));
+      for (int i = 0; i < 8 && !all.empty(); i++) { Sleep(18); Com<IUIAutomationTextRangeArray> s; Com<IUIAutomationTextRange> one; BSTR b = nullptr; int n = 0;
+        if (SUCCEEDED(tp->GetSelection(s.out())) && s && SUCCEEDED(s->get_Length(&n)) && n && SUCCEEDED(s->GetElement(0, one.out())) && one && SUCCEEDED(one->GetText(200000, &b)) && b) { W t = bare(W(b, SysStringLen(b))); SysFreeString(b); if (t.find(all) != W::npos) return; } }
+    }
+  }
+  h.key({{VK_CONTROL}, 'A'}); h.wait();
+}
+static bool mute(HWND top) { for (auto& x : collect(top)) if (x.focus) return false; return true; }   // app qui n'annonce jamais où est son curseur
+static bool clearField(const El& e, Hands& h, HWND top) {
+  bool deaf = false;
+  for (int way = 0; way < 3; way++) {
+    if (content(e).empty()) return true;
+    if (!deaf && !focused(e) && !takeFocus(e, h)) { if (!mute(top)) return false; deaf = true; }   // jamais Suppr ailleurs que dans le champ
+    if (way == 0) selectAll(e, h); else { h.key({{VK_CONTROL}, (WORD)(way == 1 ? VK_END : VK_HOME)}); h.key({{VK_CONTROL, VK_SHIFT}, (WORD)(way == 1 ? VK_HOME : VK_END)}); }
+    h.key({{}, VK_DELETE}); for (double end = nowMs() + 700; nowMs() < end;) { if (content(e).empty()) return true; Sleep(25); }
+  }
+  return content(e).empty();
+}
+static bool shownAt(HWND top, const El& e, const W& t) {
+  RECT z = e.r; if (e.el) e.el->get_CurrentBoundingRectangle(&z); InflateRect(&z, 4, 4); W k = bare(t).substr(0, 60); if (k.empty()) return false; W all;
+  for (auto& x : collect(top)) { POINT p{(x.r.left + x.r.right) / 2, (x.r.top + x.r.bottom) / 2}; if (PtInRect(&z, p) && x.r.right - x.r.left <= z.right - z.left + 8 && x.r.bottom - x.r.top <= z.bottom - z.top + 8) all += bare(x.value) + L" " + (x.type == UIA_TextControlTypeId ? bare(x.name) : L"") + L" "; }
+  return all.find(k) != W::npos || countOf(bare(all), k) > 0;
+}
+// Dernier champ écrit par fenêtre : « Entrée » juste après y revient, même si l'app avait le curseur ailleurs
+static std::map<HWND, std::pair<El, double>> g_field; static std::mutex g_fieldM;
+static void setField(HWND top, const El* e) { std::lock_guard<std::mutex> l(g_fieldM); if (e) g_field[top] = {*e, nowMs()}; else g_field.erase(top); }
+static bool lastField(HWND top, El& e) {
+  std::lock_guard<std::mutex> l(g_fieldM); auto i = g_field.find(top); if (i == g_field.end() || nowMs() - i->second.second > 90000) return false; e = i->second.first;
+  CONTROLTYPEID t; return e.el ? SUCCEEDED(e.el->get_CurrentControlType(&t)) : IsWindow(e.ctl) != 0;
+}
 static json opSet(const json& a) {
+  std::lock_guard<std::mutex> one(g_writeM); double t0 = nowMs();
   HWND w; El e = resolve(a, true, &w);
-  if (e.pwd) fail("Champ mot de passe : c'est à toi de le remplir.", "password");
+  if (e.pwd && !flag(a, "allowPassword")) fail("Champ mot de passe : c'est à toi de le remplir.", "password");
   W text = str(a, "text"); if (!has(a, "text")) text = str(a, "value");
-  bool append = flag(a, "append");
-  FocusGuard fg; std::string how; json fl;
-  bool chromium = isChromium(e.top);
-  W cur = append ? readValue(e) : L"";
-  W want = cur + text;
-  Com<IUIAutomationValuePattern> vp; if (e.el) vp = pat<IUIAutomationValuePattern>(e.el, UIA_ValuePatternId, IID_IUIAutomationValuePattern);
-  if (vp && !flag(a, "flash")) {
-    BSTR b = SysAllocStringLen(want.data(), (UINT)want.size()); HRESULT hr = E_FAIL;
-    runBounded([vp, b] { HRESULT h = vp->SetValue(b); SysFreeString(b); return h; }, hr, 3000);
-    if (SUCCEEDED(hr) && filled(e, want)) how = "value";
-  }
-  UIA_HWND nh = nullptr; if (e.el) e.el->get_CurrentNativeWindowHandle(&nh); HWND ch = e.el ? (HWND)nh : e.ctl;
-  if (how.empty() && ch && ch != e.top && !chromium && !flag(a, "flash")) {
-    DWORD_PTR r = 0;
-    if (SendMessageTimeoutW(ch, WM_SETTEXT, 0, (LPARAM)want.c_str(), SMTO_ABORTIFHUNG, 2000, &r) && filled(e, want)) {
-      how = "wm_settext";
-      SendMessageTimeoutW(GetParent(ch), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(ch), EN_CHANGE), (LPARAM)ch, SMTO_ABORTIFHUNG, 1000, &r);
+  { W o; for (wchar_t c : text) if (c != L'\r') o += c; text = o; }
+  bool append = flag(a, "append"), front = flag(a, "flash"), keys = front || flag(a, "keys"), allow = flag(a, "allowFlash", true);
+  trace("opSet début"); FocusGuard fg; json fl; const char* how = nullptr; HWND top = GetAncestor(e.top, GA_ROOT); W app = norm(procName(winPid(e.top)));
+  bool chromium = isChromium(e.top), rich = chromium && hasKids(e);   // éditeur riche (Teams, Slack, Notion…) : écrire sa valeur de force le casse
+  W cur = e.pwd ? L"" : content(e), want = append && !cur.empty() ? cur + text : text, got = cur; int st = NON; bool blind = false;
+  trace(std::string("lu : ") + u8(cur) + (rich ? " (riche)" : "")); bool kept = false;
+  if (!has(a, "append") && !flag(a, "replace") && e.type == UIA_DocumentControlTypeId && !cur.empty() && !text.empty() && compare(cur, text) == NON) { append = kept = true; text = L"\n" + text; want = cur + text; }
+  if (append && e.type == UIA_DocumentControlTypeId) rich = true;                    // Word, Bloc-notes : au bout du texte, sans toucher à la mise en forme
+  if (!append && !text.empty() && compare(cur, want) == OUI && !cur.empty()) { how = "already"; st = OUI; }
+
+  if (!how && !keys && !rich) {
+    Com<IUIAutomationValuePattern> vp; if (e.el) vp = pat<IUIAutomationValuePattern>(e.el, UIA_ValuePatternId, IID_IUIAutomationValuePattern);
+    if (vp) {
+      BSTR b = SysAllocStringLen(want.data(), (UINT)want.size()); HRESULT hr = E_FAIL;
+      runBounded([vp, b] { HRESULT h = vp->SetValue(b); SysFreeString(b); return h; }, hr, 3000);
+      if (SUCCEEDED(hr)) { if (e.pwd) { how = "value"; blind = true; } else if ((st = settle(e, want, chromium ? 500 : 280, 1500, got)) == OUI) how = "value"; }
+    }
+    UIA_HWND nh = nullptr; if (e.el) e.el->get_CurrentNativeWindowHandle(&nh); HWND ch = e.el ? (HWND)nh : e.ctl; DWORD_PTR r = 0;
+    if (!how && ch && ch != e.top && !chromium && SendMessageTimeoutW(ch, WM_SETTEXT, 0, (LPARAM)want.c_str(), SMTO_ABORTIFHUNG, 2000, &r) && (e.pwd || (st = settle(e, want, 200, 900, got)) == OUI)) {
+      how = "wm_settext"; blind = e.pwd; SendMessageTimeoutW(GetParent(ch), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(ch), EN_CHANGE), (LPARAM)ch, SMTO_ABORTIFHUNG, 1000, &r);
     }
   }
-  int ver = how.empty() ? 0 : 1; W app = norm(procName(winPid(e.top))); HWND top = GetAncestor(e.top, GA_ROOT);
-  W before = how.empty() ? bare(readDeep(e)) : L"";
-  if (how.empty() && GetForegroundWindow() != top && !flag(a, "noGhost") && !ghostKo(app)) {
-    HWND host = chromium ? renderHost(e.top, &e.r) : ch; Ghost g(host ? host : e.top);
-    if (g.on) {
-      auto l = e.el ? pat<IUIAutomationLegacyIAccessiblePattern>(e.el, UIA_LegacyIAccessiblePatternId, IID_IUIAutomationLegacyIAccessiblePattern) : Com<IUIAutomationLegacyIAccessiblePattern>();
-      BOOL kf = FALSE; if (l) { l->Select(1 /* SELFLAG_TAKEFOCUS */); g.sync(); Sleep(25); e.el->get_CurrentHasKeyboardFocus(&kf); }
-      if (!kf) { postClick(e.top, {(e.r.left + e.r.right) / 2, (e.r.top + e.r.bottom) / 2}, false, false, host); g.sync(); Sleep(35); }
-      if (!append && !before.empty()) g.key({{VK_CONTROL}, 'A'});
-      g.text(text);
-      ver = check(e, text, 900);
-      if (ver == 1) how = "ghost"; else if (ver == 0 && bare(readDeep(e)) == before) ghostFail(app);
+  if (!how) {
+    struct Way { const char* how; bool front, paste; }; std::vector<Way> back, fore, ways; bool multi = text.find(L'\n') != W::npos;
+    if (GetForegroundWindow() != top && !front && !flag(a, "noGhost")) { back.push_back({"ghost", false, true}); if (!multi) back.push_back({"ghost-type", false, false}); }   // retours à la ligne : jamais tapés à l'aveugle, une app pourrait envoyer
+    if (allow) { fore.push_back({"flash", true, true}); fore.push_back({"flash-type", true, false}); }
+    bool tired = ghostKo(app) && !fore.empty(); ways = tired ? fore : back; for (auto& y : tired ? back : fore) ways.push_back(y);
+    if (ways.empty()) fail("Ce champ refuse l'écriture en arrière-plan, et la bascule éclair est désactivée dans Toby Bridge.", "needs_flash");
+    Clip board; int tries = 0; bool dropped = false; std::string err, code;
+    // Chaque essai remplace TOUT le contenu : même si un essai précédent arrive en retard, il ne reste qu'un exemplaire
+    for (auto& y : ways) {
+      for (int round = 0; round < 2 && !how; round++) {
+        W was = e.pwd ? L"" : content(e);
+        if (tries && compare(was, want) == OUI) { how = y.how; st = OUI; got = was; break; }   // arrivé entre-temps : surtout ne pas réécrire
+        bool whole = !append || tries || was != cur; W put = whole ? want : text;
+        if (append && whole && cur.find(0xFFFC) != W::npos) fail("Le champ a changé pendant l'écriture et contient une image : vérifie-le avant de continuer.", "unverified");
+        auto work = [&](Hands& h) {
+          bool f = takeFocus(e, h);
+          if (put.empty()) { clearField(e, h, top); return; }
+          if (whole) { if (!was.empty() && f) clearField(e, h, top); selectAll(e, h); } else h.key({{VK_CONTROL}, VK_END});
+          trace("sélectionné"); tries++; if (y.paste) h.key({{VK_CONTROL}, 'V'}); else h.text(put);
+        };
+        bool taken = true;
+        try {
+          if (y.paste && !put.empty() && !board.put(put)) break;         // presse-papiers bloqué par une autre app : on tapera
+          if (y.front) { json f = flash(top, [&] { Hands h{nullptr, top}; work(h); if (y.paste && !put.empty()) taken = board.taken(900); Sleep(20); }); if (fl.is_null()) fl = f; else fl["ms"] = fl["ms"].get<int>() + f["ms"].get<int>(); if (!taken) taken = board.taken(2500); }
+          else { Ghost g(keyHost(e)); if (!g.on) break; Hands h{&g, top}; work(h); if (y.paste && !put.empty()) taken = board.taken(ghostGood(app) ? 6000 : 3000); }
+        } catch (Fail& f) { err = f.msg; code = f.code; if (g_cancel) throw; break; }
+        fg.check(); if (!taken) dropped = true;
+        if (e.pwd) { how = y.how; blind = true; break; }
+        trace(std::string(y.how) + " pris=" + (taken ? "1" : "0") + " contenu=" + u8(content(e)));
+        if (!taken && content(e) == was) break;                          // l'app n'a rien demandé : la touche n'est pas passée
+        st = settle(e, want, y.paste ? 900 : 1300, y.paste ? 7000 : 6000 + 30 * (int)put.size(), got); trace("relu");
+        if (st == OUI) { how = y.how; break; }
+        if (got.empty() && was.empty() && taken && !put.empty()) { how = y.how; blind = !shownAt(top, e, put); st = blind ? NON : OUI; break; }   // champ illisible
+        if (got == was) break;                                           // aucun effet : méthode suivante
+      }
+      if (!y.front && y.paste ) ghostMark(app, how != nullptr);
+      if (how) break;
     }
-    fg.check();
+    if (how && dropped && !blind) { board.taken(1500); st = settle(e, want, 500, 4000, got); if (st != OUI) how = nullptr; }   // un essai précédent peut encore arriver
+    if (!how) {
+      got = content(e);
+      if (code == "user_busy" || code == "other_desktop" || code == "denied") fail(err + (got.empty() ? " Le champ est vide." : " Le champ contient : « " + clip(u8(got), 160) + " »."), code);
+      fail(!allow && got == cur ? "Ce champ refuse l'écriture en arrière-plan, et la bascule éclair est désactivée dans Toby Bridge." : "Je n'ai pas réussi à écrire ce texte proprement. " + (got.empty() ? std::string("Le champ est vide.") : "Le champ contient : « " + clip(u8(got), 200) + " »."), !allow && got == cur ? "needs_flash" : "unverified");
+    }
   }
-  if (how.empty()) {
-    if (!flag(a, "allowFlash", true)) fail("Ce champ refuse l'écriture en arrière-plan, et la bascule éclair est désactivée dans Toby Bridge.", "needs_flash");
-    bool dirty = bare(readDeep(e)) != before;                // la tentative fantôme a laissé un bout de texte : on remplace tout
-    fl = flash(top, [&] {
-      if (e.el ? FAILED(e.el->SetFocus()) : (postClick(e.top, {(e.r.left + e.r.right) / 2, (e.r.top + e.r.bottom) / 2}, false, false, e.ctl), false)) fail("Impossible de placer le curseur dans le champ.", "denied");
-      Sleep(30);
-      if (!append || dirty) { sendKeys({{VK_CONTROL}, 'A'}); Sleep(10); }
-      if (!sendText(append && dirty ? cur + text : text, top)) fail("Interrompu : tu as repris la main.", "user_busy");
-      Sleep(30);
-    });
-    ver = check(e, text, 1500); how = "flash";
-    if (ver == 0 && !text.empty()) fail("Le champ contient autre chose que le texte demandé. Rien n'a été envoyé.", "unverified");
-  }
-  if (!fl.is_null()) {} else fg.check();
-  json o = {{"how", how}, {"element", elJson(e)}, {"verified", ver == 1}}; fg.put(o);
-  if (ver == -1) o["note"] = "Texte tapé, mais ce champ ne se laisse pas relire.";
+  fg.check(); setField(top, &e);
+  json o = {{"how", how}, {"element", elJson(e)}, {"verified", st == OUI}, {"writeMs", (int)(nowMs() - t0)}}; fg.put(o);
+  if (!e.pwd) o["field"] = clip(u8(got), 300);
+  if (kept) o["note"] = "Le document contenait déjà du texte : ajouté à la fin. replace:true pour tout remplacer.";
+  if (blind && !e.pwd) o["note"] = "Texte envoyé, mais ce champ ne se laisse pas relire : vérifie avec screenshot avant d'aller plus loin.";
   if (!fl.is_null()) o["flash"] = fl;
   return o;
 }
 static json opKey(const json& a) {
-  HWND h = targetWin(a); unminimizeBehind(h);
+  std::lock_guard<std::mutex> one(g_writeM);
   W ks = str(a, "keys"); if (ks.empty()) ks = str(a, "key");
   Keys k = parseKeys(ks); int n = std::min(50, std::max(1, (int)num(a, "times", 1)));
-  FocusGuard fg; json o;
   if (std::find(k.mods.begin(), k.mods.end(), VK_LWIN) != k.mods.end()) fail("Les raccourcis Windows agissent sur ton bureau : utilise ui_window ou open_app.", "bad_args");
-  if (k.mods.empty() && !flag(a, "flash") && !isChromium(h)) {
-    HWND f = focusChild(h);
+  HWND h; El f; bool in = false;
+  if (has(a, "ref") || has(a, "name")) { f = resolve(a, flag(a, "intoField"), &h); in = true; } else { h = targetWin(a); unminimizeBehind(h); }
+  h = GetAncestor(h, GA_ROOT); if (!in) in = lastField(h, f);
+  FocusGuard fg; json o; bool chromium = isChromium(h), front = flag(a, "flash");
+  if (k.mods.empty() && !front && !chromium) {
+    HWND t = in ? keyHost(f) : focusChild(h); if (t == h) t = focusChild(h);
     for (int i = 0; i < n; i++) {
       // WM_CHAR est généré par TranslateMessage dans l'app elle-même : ne pas le doubler
-      if (!PostMessageW(f, WM_KEYDOWN, k.vk, keyLp(k.vk, false))) fail("Windows a refusé la touche.", "denied");
-      Sleep(6); PostMessageW(f, WM_KEYUP, k.vk, keyLp(k.vk, true)); Sleep(6);
+      if (!PostMessageW(t, WM_KEYDOWN, k.vk, keyLp(k.vk, false))) fail("Windows a refusé la touche.", "denied");
+      Sleep(6); PostMessageW(t, WM_KEYUP, k.vk, keyLp(k.vk, true)); Sleep(6);
     }
     o["how"] = "message";
-  } else if (!flag(a, "flash") && GetForegroundWindow() != GetAncestor(h, GA_ROOT) && [&] {
-    HWND host = isChromium(h) ? renderHost(h, nullptr) : nullptr, f = focusChild(h); Ghost g(host ? host : f); if (!g.on) return false;
+  } else if (!front && GetForegroundWindow() != h && [&] {
+    HWND host = in ? keyHost(f) : chromium ? renderHost(h, nullptr) : nullptr; Ghost g(host ? host : focusChild(h)); if (!g.on) return false; Hands hs{&g, h};
+    if (in && !focused(f)) takeFocus(f, hs);
     for (int i = 0; i < n; i++) { g.key(k); Sleep(8); } return true; }()) {
-    o["how"] = "ghost"; o["note"] = "Envoyé sans passer devant : vérifie l'effet dans l'état renvoyé.";
+    o["how"] = "ghost";
   } else {
     if (!flag(a, "allowFlash", true)) fail("Ce raccourci exige la bascule éclair, désactivée dans les réglages.", "needs_flash");
-    o["flash"] = flash(GetAncestor(h, GA_ROOT), [&] { for (int i = 0; i < n; i++) { if (GetForegroundWindow() != GetAncestor(h, GA_ROOT)) fail("Interrompu : tu as repris la main.", "user_busy"); sendKeys(k); Sleep(12); } Sleep(20); });
+    o["flash"] = flash(h, [&] { Hands hs{nullptr, h}; if (in && !focused(f)) takeFocus(f, hs); for (int i = 0; i < n; i++) hs.key(k); Sleep(20); });
     o["how"] = "flash";
   }
   fg.check(); fg.put(o);
-  RECT r; GetWindowRect(h, &r); o["element"] = {{"x", (r.left + r.right) / 2}, {"y", (r.top + r.bottom) / 2}, {"role", "window"}, {"name", clip(u8(winText(h)), 80)}};
+  RECT r; GetWindowRect(h, &r); o["element"] = in ? elJson(f) : json{{"x", (r.left + r.right) / 2}, {"y", (r.top + r.bottom) / 2}, {"role", "window"}, {"name", clip(u8(winText(h)), 80)}};
   return o;
 }
 static json opScroll(const json& a) {
@@ -1004,6 +1211,19 @@ static json opSnapshot(const json& a) {
   if (n < 4) o["hint"] = "Peu d'éléments exposés : utilise screenshot avec window, puis mouse_click x,y dans cette image.";
   return o;
 }
+static json opItems(const json& a) {
+  HWND h = targetWin(a); unminimizeBehind(h); double t0 = nowMs(); auto v = collect(h);
+  if (isChromium(h)) for (int i = 0; i < 16 && !usable(v); i++) { Sleep(120); v = collect(h); }
+  json l = json::array(); int lim = std::min(3000, std::max(1, (int)num(a, "limit", 1500)));
+  for (auto& e : v) {
+    if ((int)l.size() >= lim) break; if (e.name.empty() && e.value.empty() && !(roleAct(e.type) && (e.pVal || e.pInvoke))) continue;
+    json j = {{"ref", "e" + std::to_string(addRef(e))}, {"role", roleName(e.type)}, {"name", clip(u8(e.name.empty() ? e.aid : e.name), 1500)}, {"x", e.r.left}, {"y", e.r.top}, {"w", e.r.right - e.r.left}, {"h", e.r.bottom - e.r.top}};
+    if (!e.pwd && !e.value.empty()) j["value"] = clip(u8(e.value), 1500); if (e.off) j["off"] = true; if (!e.enabled) j["disabled"] = true; if (e.focus) j["focus"] = true; if (e.selected) j["selected"] = true;
+    l.push_back(std::move(j));
+  }
+  RECT r; GetWindowRect(h, &r);
+  return {{"items", l}, {"window", {{"id", (long long)(intptr_t)h}, {"title", u8(winText(h))}, {"app", u8(procName(winPid(h)))}, {"x", r.left}, {"y", r.top}, {"w", r.right - r.left}, {"h", r.bottom - r.top}}}, {"readMs", (int)(nowMs() - t0)}};
+}
 static json opWait(const json& a) {
   HWND h = nullptr; double t0 = nowMs(), end = t0 + num(a, "timeout", 10000);
   W name = norm(str(a, "name")), gone = norm(str(a, "gone")); int pause = 25;
@@ -1015,7 +1235,7 @@ static json opWait(const json& a) {
     h = targetWin(a, true);
     if (h) {
       if (q.name.empty() && q.role.empty()) return {{"window", (long long)(intptr_t)h}, {"waitedMs", (int)(nowMs() - t0)}};
-      auto v = collect(h); El e; bool f = pick(v, q, e);
+      auto v = collect(h); El e; bool f = pick(v, q, e); if (f && flag(a, "enabled") && !e.enabled) f = false;
       if (f && gone.empty()) { json o = {{"element", elJson(e)}, {"ref", "e" + std::to_string(addRef(e))}, {"waitedMs", (int)(nowMs() - t0)}}; return o; }
       if (!f && !gone.empty()) return {{"gone", true}, {"waitedMs", (int)(nowMs() - t0)}};
     } else if (!gone.empty()) return {{"gone", true}, {"waitedMs", (int)(nowMs() - t0)}};
@@ -1026,7 +1246,7 @@ static json opWait(const json& a) {
 }
 static json opRead(const json& a) {
   HWND h; std::string s; size_t max = (size_t)std::min(200000.0, num(a, "max", 20000));
-  if (has(a, "ref") || has(a, "name")) { El e = resolve(a, false, &h); if (e.pwd) fail("Champ mot de passe.", "password"); s = u8(readValue(e)); if (s.empty()) s = u8(e.name); }
+  if (has(a, "ref") || has(a, "name")) { El e = resolve(a, false, &h); if (e.pwd) fail("Champ mot de passe.", "password"); bool ed = e.type == UIA_EditControlTypeId || e.type == UIA_DocumentControlTypeId || e.type == UIA_ComboBoxControlTypeId || (e.pVal && !e.ro); s = u8(ed ? content(e) : readValue(e)); if (s.empty() && !ed) s = u8(e.name); if (ed) return {{"text", clip(s, max)}, {"empty", s.empty()}, {"focused", focused(e)}, {"title", clip(u8(winText(GetAncestor(h, GA_ROOT))), 160)}}; }
   else {
     h = targetWin(a); unminimizeBehind(h); auto v = collect(h);
     size_t best = 0; W doc;
@@ -1038,44 +1258,30 @@ static json opRead(const json& a) {
   return {{"text", clip(s, max)}, {"truncated", cut}, {"title", clip(u8(winText(h)), 160)}};
 }
 
-// ---------- presse-papiers : coller un fichier ou une image, puis rendre le tien ----------
-struct ClipSave {
-  std::vector<std::pair<UINT, std::vector<BYTE>>> v; bool ok = false;
-  // Un propriétaire réel est indispensable : sans fenêtre, Windows peut refuser SetClipboardData
-  static HWND own() { static thread_local HWND h = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr); return h; }
-  static bool open() { for (int i = 0; i < 25; i++) { if (OpenClipboard(own())) return true; Sleep(12); } return false; }
-  void take() { if (!open()) return; ok = true; size_t tot = 0;
-    for (UINT f = 0; (f = EnumClipboardFormats(f));) { if (f == CF_BITMAP || f == CF_PALETTE || f == CF_ENHMETAFILE || f == CF_METAFILEPICT || (f >= CF_PRIVATEFIRST && f <= CF_GDIOBJLAST)) continue;
-      HANDLE h = GetClipboardData(f); if (!h) continue; SIZE_T n = GlobalSize(h); if (!n || (tot += n) > 64u << 20) continue; if (void* p = GlobalLock(h)) { v.push_back({f, std::vector<BYTE>((BYTE*)p, (BYTE*)p + n)}); GlobalUnlock(h); } }
-    CloseClipboard(); }
-  void give() { if (!ok || !open()) return; EmptyClipboard(); for (auto& e : v) { HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, e.second.size()); memcpy(GlobalLock(g), e.second.data(), e.second.size()); GlobalUnlock(g); if (!SetClipboardData(e.first, g)) GlobalFree(g); } CloseClipboard(); }
-};
-static void putClip(UINT f, const void* d, size_t n) { HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n); memcpy(GlobalLock(g), d, n); GlobalUnlock(g); if (!SetClipboardData(f, g)) GlobalFree(g); }
+// Joindre un fichier : collé à la fin du champ, puis retrouvé à l'écran avant de répondre
 static json opPaste(const json& a) {
-  std::vector<W> fs; if (has(a, "files")) for (auto& f : a["files"]) fs.push_back(w16(f.get<std::string>()));
-  W text = str(a, "text"); if (fs.empty() && text.empty()) fail("Rien à coller.", "bad_args");
-  for (auto& f : fs) if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) fail("Fichier introuvable : " + u8(f), "bad_args");
+  std::lock_guard<std::mutex> one(g_writeM);
+  Clip board; if (has(a, "files")) for (auto& f : a["files"]) board.files.push_back(w16(f.get<std::string>()));
+  if (board.files.empty()) fail("Rien à coller.", "bad_args");
+  for (auto& f : board.files) if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) fail("Fichier introuvable : " + u8(f), "bad_args");
   HWND w; El e = resolve(a, true, &w); if (e.pwd) fail("Champ mot de passe.", "password");
-  HWND top = GetAncestor(e.top, GA_ROOT); auto shot = [&] { std::multiset<W> m; for (auto& x : collect(top)) if (!x.name.empty()) m.insert(x.name); return m; }; auto b0 = shot();
-  ClipSave keep; keep.take(); FocusGuard fg; json o, fl; std::string how;
-  if (!ClipSave::open()) fail("Presse-papiers occupé.", "busy"); EmptyClipboard();
-  if (!fs.empty()) { std::vector<BYTE> d(sizeof(DROPFILES)); auto* h = (DROPFILES*)d.data(); h->pFiles = sizeof(DROPFILES); h->fWide = TRUE; for (auto& f : fs) { auto* p = (const BYTE*)f.c_str(); d.insert(d.end(), p, p + (f.size() + 1) * 2); } d.push_back(0); d.push_back(0); putClip(CF_HDROP, d.data(), d.size()); DWORD ef = DROPEFFECT_COPY; putClip(RegisterClipboardFormatW(L"Preferred DropEffect"), &ef, 4); }
-  else putClip(CF_UNICODETEXT, text.c_str(), (text.size() + 1) * 2);
-  CloseClipboard();
-  struct Back { ClipSave& k; ~Back() { k.give(); } } back{keep};
-  auto changed = [&](int ms) { if (fs.empty()) return check(e, text, ms) == 1; double end = nowMs() + ms; while (nowMs() < end) { Sleep(80); auto n = shot(); W stem; if (!fs.empty()) { stem = norm(fs[0].substr(fs[0].find_last_of(L"\\/") + 1)); for (auto& x : n) if (norm(x).find(stem) != W::npos && n.count(x) > b0.count(x)) return true; } if (n.size() > b0.size() + 1) return true; } return false; };
-  bool ok = false;
-  if (GetForegroundWindow() != top) {
-    HWND host = isChromium(e.top) ? renderHost(e.top, &e.r) : e.ctl; Ghost g(host ? host : e.top);
-    if (g.on) { postClick(e.top, {(e.r.left + e.r.right) / 2, (e.r.top + e.r.bottom) / 2}, false, false, host); g.sync(); Sleep(35); g.key({{VK_CONTROL}, 'V'}); ok = changed(2200); if (ok) how = "ghost"; }
-  }
-  if (!ok) {
+  HWND top = GetAncestor(e.top, GA_ROOT); auto shot = [&] { std::map<W, int> m; for (auto& x : collect(top)) if (!x.name.empty() && x.type != UIA_WindowControlTypeId) m[x.name + L"|" + w16(roleName(x.type))]++; return m; }; auto b0 = shot();
+  W stem = norm(board.files[0].substr(board.files[0].find_last_of(L"\\/") + 1)), was = content(e); FocusGuard fg; json o, fl; const char* how = nullptr; bool ok = false, taken = false;
+  // Neuf et proche du champ, ou portant le nom du fichier : un message reçu au même moment ne compte pas
+  auto seen = [&](int ms) { double end = nowMs() + ms; RECT z = e.r; InflateRect(&z, 80, 220);
+    while (nowMs() < end) { if (content(e) != was && content(e).find(0xFFFC) != W::npos) return true; std::map<W, int> n;
+      for (auto& x : collect(top)) { if (x.name.empty()) continue; W k = x.name + L"|" + w16(roleName(x.type)); auto i = b0.find(k); if (++n[k] <= (i == b0.end() ? 0 : i->second)) continue;
+        POINT p{(x.r.left + x.r.right) / 2, (x.r.top + x.r.bottom) / 2}; if (norm(x.name).find(stem) != W::npos || (PtInRect(&z, p) && x.type != UIA_ToolTipControlTypeId)) return true; }
+      Sleep(90); } return false; };
+  if (!board.put(L"")) fail("Presse-papiers occupé par une autre app, réessaie.", "busy");
+  auto work = [&](Hands& h) { takeFocus(e, h); h.key({{VK_CONTROL}, VK_END}); h.key({{VK_CONTROL}, 'V'}); };
+  if (GetForegroundWindow() != top && !flag(a, "flash")) { Ghost g(keyHost(e)); if (g.on) { Hands h{&g, top}; work(h); taken = board.taken(2500); if (taken) { how = "ghost"; ok = seen(8000); } } }
+  if (!ok && !taken) {                                   // rien n'a été lu : la touche n'est pas passée, on peut réessayer sans risque de doublon
     if (!flag(a, "allowFlash", true)) fail("Le collage en arrière-plan n'a pas pris, et la bascule éclair est désactivée.", "needs_flash");
-    fl = flash(top, [&] { if (e.el) e.el->SetFocus(); else postClick(e.top, {(e.r.left + e.r.right) / 2, (e.r.top + e.r.bottom) / 2}, false, false, e.ctl); Sleep(30); if (GetForegroundWindow() != top) fail("Interrompu : tu as repris la main.", "user_busy"); sendKeys({{VK_CONTROL}, 'V'}); Sleep(60); });
-    how = "flash"; ok = changed(3000);
+    fl = flash(top, [&] { Hands h{nullptr, top}; work(h); taken = board.taken(1200); Sleep(20); }); how = "flash"; ok = seen(8000);
   }
-  fg.check(); o = {{"how", how}, {"attached", ok}, {"element", elJson(e)}}; fg.put(o); if (!fl.is_null()) o["flash"] = fl;
-  if (!ok) o["note"] = "Collé, mais rien de nouveau n'est visible : vérifie avec ui_snapshot avant d'envoyer.";
+  fg.check(); setField(top, &e); o = {{"how", how}, {"attached", ok}, {"element", elJson(e)}}; fg.put(o); if (!fl.is_null()) o["flash"] = fl;
+  if (!ok) o["note"] = taken ? "L'app a pris le fichier, mais je ne le vois pas encore près du champ : vérifie avec screenshot avant d'envoyer." : "Le collage n'a rien donné.";
   return o;
 }
 
@@ -1237,7 +1443,12 @@ static json opMouse(const json& a) {
   }
   POINT p; GetCursorPos(&p); o["x"] = p.x; o["y"] = p.y; o["physical"] = true; o["element"] = {{"x", p.x}, {"y", p.y}, {"role", "point"}, {"name", ""}}; return o;
 }
-static json opType(const json& a) { std::lock_guard<std::mutex> lk(g_physM); HWND f = GetForegroundWindow(); if (g_ownPids.count(winPid(f))) fail("Fenêtre protégée.", "own_window"); W t = str(a, "text"); if (!sendText(t, f)) fail("Interrompu : la fenêtre active a changé.", "user_busy"); return {{"physical", true}, {"chars", t.size()}}; }
+// Vrai clavier, mais jamais « dans ce qui se trouve devant » : la fenêtre visée passe devant, reçoit le texte, puis te rend la place
+static json opType(const json& a) {
+  std::lock_guard<std::mutex> one(g_writeM); HWND h = GetAncestor(targetWin(a), GA_ROOT); unminimizeBehind(h); W t = str(a, "text"); El f; bool in = lastField(h, f);
+  json fl = flash(h, [&] { Hands hs{nullptr, h}; if (in && !focused(f)) takeFocus(f, hs); hs.text(t); Sleep(20); });
+  return {{"physical", true}, {"how", "flash"}, {"chars", t.size()}, {"flash", fl}, {"window", (long long)(intptr_t)h}, {"title", clip(u8(winText(h)), 80)}};
+}
 
 // ---------- app témoin (toby-engine.exe --testapp) : sert à l'autotest sur le vrai Windows ----------
 namespace demo {
@@ -1271,9 +1482,10 @@ static int run(bool user) {
 // ---------- boucle ----------
 static json dispatch(const json& q) {
   std::string op = q.value("op", "");
-  if (op == "ping") return {{"engine", "3.1.0"}, {"elevated", elevated(GetCurrentProcessId())}};
+  if (op == "ping") return {{"engine", "4.0.0"}, {"elevated", elevated(GetCurrentProcessId())}};
   if (op == "windows") { json l = json::array(); for (auto& w : listWins()) l.push_back(winJson(w)); return {{"windows", l}}; }
   if (op == "snapshot") return opSnapshot(q);
+  if (op == "items") return opItems(q);
   if (op == "click") return opClick(q);
   if (op == "clickAt") return opClickAt(q);
   if (op == "set") return opSet(q);

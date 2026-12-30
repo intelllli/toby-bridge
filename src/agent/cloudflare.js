@@ -31,7 +31,7 @@ async function createRelay({ key, script, fetchFn = fetch, onStep = () => {}, ap
   await cf('POST', acc + '/workers/scripts/' + NAME + '/subdomain', JSON.stringify({ enabled: true, previews_enabled: false }), { 'content-type': 'application/json' });
 
   const url = `https://${NAME}.${sub}.workers.dev`; onStep('J’attends que ton adresse réponde (jusqu’à 2 minutes)');
-  for (let i = 0; i < 45; i++) { try { const r = await fetchFn(url + '/', { cache: 'no-store' }); if (r.ok && (await r.json()).v === 3) return { url, live: true }; } catch {} await sleep(wait); }
+  for (let i = 0; i < 45; i++) { try { const r = await fetchFn(url + '/', { cache: 'no-store' }); if (r.ok && (await r.json()).v >= 4) return { url, live: true }; } catch {} await sleep(wait); }
   return { url, live: false };
 }
 module.exports = { createRelay, KEY_URL, SIGNUP_URL, NAME };

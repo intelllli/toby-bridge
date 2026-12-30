@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class Relay extends EventEmitter {
   constructor({ url, token, agent, version, fetchFn, WS }) {
     super();
-    Object.assign(this, { url: String(url || '').trim().replace(/^ws/, 'http').replace(/\/+$/, ''), token, agent, version, fetch: fetchFn || fetch, WS: WS || globalThis.WebSocket, stopped: false, state: 'offline', hot: 0, seen: new Set() });
+    Object.assign(this, { url: String(url || '').trim().replace(/^ws/, 'http').replace(/\/+$/, ''), token, agent, version, fetch: fetchFn || fetch, WS: WS || globalThis.WebSocket, stopped: false, state: 'offline', hot: 0, seen: new Map() });
   }
   set(state, info) { if (this.state !== state || info) { this.state = state; this.emit('state', state, info); } }
   start() { if (!/^https:\/\//.test(this.url) && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(this.url)) { this.set('offline', 'Adresse du relais invalide (https obligatoire).'); return; } this.loop(); }
@@ -22,7 +22,8 @@ class Relay extends EventEmitter {
       if (await this.poll()) fails = 0; else { fails++; this.set('offline', 'Relais injoignable'); await this.nap(Math.min(30000, 1000 * 2 ** Math.min(fails, 5)) * (0.7 + Math.random() * 0.6)); }
     }
   }
-  announce() { if (this.state === 'push' && this.ws?.readyState === 1) this.ws.send(JSON.stringify({ t: 'hello', v: this.version, tools: this.agent.tools() })); }
+  announce() { if (this.state === 'push' && this.ws?.readyState === 1) this.ws.send(this.hello()); }
+  hello() { return JSON.stringify({ t: 'hello', v: this.version, tools: this.agent.tools(), instructions: mcp.instructions(this.agent.mode?.()) }); }
   nap(ms) { return new Promise((r) => { const t = setTimeout(r, ms); this.wake = () => { clearTimeout(t); r(); }; }); }
   push() {
     return new Promise((resolve) => {
@@ -32,7 +33,7 @@ class Relay extends EventEmitter {
       try { ws = this.ws = new this.WS(this.url.replace(/^http/, 'ws') + '/agent', { headers: { 'x-agent-token': this.token } }); } catch { return end('unavailable'); }
       ws.onopen = () => {
         opened = true; clearTimeout(guard); this.set('push');
-        ws.send(JSON.stringify({ t: 'hello', v: this.version, tools: this.agent.tools() }));
+        ws.send(this.hello());
         beat = setInterval(() => { if (Date.now() - alive > 65000) { try { ws.close(); } catch {} return end('dropped'); } ws.send('ping'); }, 25000);
       };
       ws.onmessage = (e) => { alive = Date.now(); if (e.data === 'pong') return; let m; try { m = JSON.parse(e.data); } catch { return; } this.serve(m, ws); };
@@ -40,15 +41,20 @@ class Relay extends EventEmitter {
     });
   }
   async serve(m, ws) {
-    if (!m.id || this.seen.has(m.id)) return;                        // jamais deux fois la même action
-    this.seen.add(m.id); if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value);
+    if (!m.id || m.t === 'got') return;
+    const old = this.seen.get(m.id); if (old) { if (old.body) this.reply(m.id, old.body); return; }   // déjà reçu : jamais refait, mais son résultat est renvoyé
+    const job = { body: null }; this.seen.set(m.id, job); if (this.seen.size > 300) this.seen.delete(this.seen.keys().next().value);
     this.emit('contact', m.t === 'rpc' ? m.rpc?.method : m.name);
     let result;
-    try { result = m.t === 'rpc' ? await mcp.handle(m.rpc, { tools: this.agent.tools(), version: this.version, call: (n, a) => this.agent.call(n, a) }) : await this.agent.call(m.name, m.arguments || {}); }
+    try { result = m.t === 'rpc' ? await mcp.handle(m.rpc, { tools: this.agent.tools(), version: this.version, mode: this.agent.mode?.(), call: (n, a) => this.agent.call(n, a) }) : await this.agent.call(m.name, m.arguments || {}); }
     catch (e) { result = { ok: false, error: e.message }; }
-    const body = JSON.stringify({ t: 'result', id: m.id, result });
-    if (ws && ws.readyState === 1 && body.length < 900000) return ws.send(body);
-    for (let i = 0; i < 4; i++) { try { const r = await this.fetch(this.url + '/result', { method: 'POST', headers: { 'x-agent-token': this.token, 'content-type': 'application/json' }, body: JSON.stringify({ id: m.id, result }) }); if (r.ok) return; } catch {} await sleep(300 * 2 ** i); }
+    job.body = result; setTimeout(() => { job.body = null; }, 180000).unref?.(); await this.reply(m.id, result);
+  }
+  // Par la connexion en place, sinon par une requête ordinaire : la liaison a pu changer pendant l'action
+  async reply(id, result) {
+    const body = JSON.stringify({ t: 'result', id, result }), ws = this.ws;
+    if (this.state === 'push' && ws && ws.readyState === 1 && body.length < 900000) try { return ws.send(body); } catch {}
+    for (let i = 0; i < 6; i++) { try { const r = await this.fetch(this.url + '/result', { method: 'POST', headers: { 'x-agent-token': this.token, 'content-type': 'application/json' }, body: JSON.stringify({ id, result }) }); if (r.ok) return; } catch {} await sleep(300 * 2 ** i); }
   }
   // Ancien relais : 120 ms pendant l'action, 1,3 s au repos (reste sous le quota gratuit de 100 000 requêtes/jour)
   async poll() {

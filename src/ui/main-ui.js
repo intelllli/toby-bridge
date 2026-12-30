@@ -1,4 +1,4 @@
-let st={},total=10;const RUN=new Map();
+let st={},total=10;const NOTE={tout:'Qui possède ton jeton peut tout faire sur cet ordinateur : garde-le secret.',demander:'La réponse passe par Muse : elle vaut pour cette action, ou pendant une heure si tu le choisis.',liste:'Tout le reste est refusé, sans question.'};const RUN=new Map();
 const T=(tag,txt,cls)=>{const e=document.createElement(tag);e.textContent=txt;if(cls)e.className=cls;return e;};
 const ms=(n)=>n==null?'':n<1000?n+' ms':(n/1000).toFixed(1).replace('.',',')+' s';
 function tab(id){for(const t of document.querySelectorAll('.tab'))t.setAttribute('aria-selected',t.dataset.p===id);for(const p of document.querySelectorAll('.page'))p.classList.toggle('on',p.id===id);}
@@ -14,7 +14,7 @@ function draw(s){st=s;
  const m=document.querySelector(`[name=mode][value=${s.mode}]`);if(m)m.checked=true;
  if(document.activeElement!==$('#url'))$('#url').value=s.relayUrl;
  $('#relmsg').textContent=s.relayInfo||(s.relay==='push'?'Connexion permanente : chaque ordre arrive immédiatement.':s.relay==='poll'?'Ce relais ne sait pas pousser les ordres. Lance l’assistant ci-dessous pour supprimer l’attente.':'Connexion en cours…');
- $('#webrow').hidden=!s.web;total=(s.mac?9:10)+(s.web?1:0);$('#s1').textContent=s.paused?'En pause : aucune action possible':s.relayInfo||'Prêt';$('#s2').textContent=s.mode==='complet'?'Accès : complet':'Liste blanche';$('#s3').textContent='v'+s.version;
+ $('#webrow').hidden=!s.web;total=(s.mac?9:10)+(s.web?1:0);$('#s1').textContent=s.paused?'En pause : aucune action possible':s.relayInfo||'Prêt';$('#s2').textContent=s.modeLabel;$('#modenote').textContent=NOTE[s.mode]+' Pour tout arrêter : '+(s.mac?'Ctrl + Option + Espace.':'Ctrl + Alt + Espace.');$('#wiztxt').textContent=s.relayOld?'Ton relais marche, mais une version plus solide existe. Relance l’assistant pour le mettre à jour.':'Crée ton relais gratuit et connecte ton Muse, étape par étape.';$('#s3').textContent='v'+s.version;
 }
 const save=(o)=>toby.call('save',o).then(draw);
 for(const i of document.querySelectorAll('[data-k]'))i.onchange=()=>save({[i.dataset.k]:i.checked});
@@ -23,6 +23,7 @@ $('#pause').onclick=()=>toby.call('pause');$('#web').onclick=()=>toby.call('brow
 $('#apply').onclick=()=>save({relayUrl:$('#url').value});$('#url').onkeydown=(e)=>{if(e.key==='Enter')$('#apply').click();};
 const flash=(t)=>{$('#tokmsg').textContent=t;setTimeout(()=>$('#tokmsg').textContent='',4000);};
 $('#copy').onclick=()=>toby.call('token:copy').then(()=>flash('Copié.'));
+$('#rules').onclick=()=>toby.call('muse:copy').then(()=>{$('#rules').textContent='Copié';setTimeout(()=>$('#rules').textContent='Copier',1800);});
 let sure=0;$('#regen').onclick=()=>{if(Date.now()-sure>5000){sure=Date.now();$('#regen').textContent='Confirmer ?';flash('L’ancien ne marchera plus.');setTimeout(()=>$('#regen').textContent='Nouveau jeton…',5000);return;}sure=0;$('#regen').textContent='Nouveau jeton…';toby.call('token:regen').then(()=>flash('Nouveau jeton copié.'));};
 // ---- journal ----
 const body=$('#log tbody');

@@ -1,8 +1,9 @@
 let st={},i=0,steps=[],busy=false;const led=(k,t)=>{const a=document.createElement('i');a.className='led '+k;return[a,t];};
 const go=(n)=>{i=Math.max(0,Math.min(steps.length-1,n));steps.forEach((s,j)=>s.classList.toggle('on',j===i));$('#toc').replaceChildren(...steps.map((s,j)=>{const l=document.createElement('li');l.textContent=s.dataset.t;l.className=j===i?'on':j<i?'ok':'';return l;}));draw(st);};
-function draw(s){st=s;if(!steps.length){steps=[...document.querySelectorAll('.st')].filter((e)=>s.mac||!('mac' in e.dataset));return go(0);}
+let up=null;function draw(s){st=s;if(!steps.length){up=s.update;steps=[...document.querySelectorAll('.st')].filter((e)=>'mac' in e.dataset?s.mac&&!(up&&s.trusted):!(up&&e.dataset.t==='Relais'));
+ if(up){steps[0].dataset.t='Accès';$('#h0').textContent='Toby '+s.version.split('.')[0]+' est prêt';$('#p0').textContent='Les questions s’affichent maintenant dans Muse, plus jamais sur ton écran. Choisis ce que je peux faire :';$('#h1').textContent='Mets Muse à jour';$('#tk').textContent='Seulement si Muse le redemande, dans sa fenêtre sécurisée.';}return go(0);}
  const t=steps[i].dataset.t,last=i===steps.length-1;$('#prev').disabled=i===0||busy;$('#next').textContent=last?'Terminer':'Suivant >';$('#cancel').hidden=last;$('#next').disabled=busy||(t==='Relais'&&!s.relayUrl)||(t==='Autorisations'&&!s.trusted);
- const m=document.querySelector(`[value=${s.mode}]`);if(m)m.checked=true;
+ const m=document.querySelector(`[name=mode][value=${s.mode}]`);if(m)m.checked=true;
  $('#ax').replaceChildren(...led(s.trusted?'on':'',s.trusted?'Accordée':'En attente'));$('#sc').replaceChildren(...led(s.screen?'on':'',s.screen?'Accordée':'Facultative'));
  if(!busy&&s.relayUrl){$('#rmsg').replaceChildren(...led(s.relay==='push'?'on':'warn',s.relay==='push'?'Relais connecté : '+s.relayUrl.replace('https://',''):'Connexion à '+s.relayUrl.replace('https://','')+'…'));if(s.relay==='push')$('#bar').style.width='100%';}
  $('#hi').replaceChildren(...led(s.muse?'on':'warn',s.muse?'Muse m\u2019a trouvé !':'J\u2019attends le premier message de Muse…'));

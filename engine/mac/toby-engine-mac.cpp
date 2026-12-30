@@ -1,4 +1,4 @@
-// Toby Engine 3 pour macOS — même protocole que la version Windows (une requête JSON par ligne).
+// Toby Engine 4 pour macOS — même protocole que la version Windows (une requête JSON par ligne).
 // L'accessibilité macOS agit sur une app sans l'activer ; les touches partent directement à son processus.
 #ifdef TOBY_STUBS
 #include "macapi.h"
@@ -63,7 +63,7 @@ static double num(const json& a, const char* k, double d) { auto i = a.find(k); 
 static bool flag(const json& a, const char* k, bool d = false) { auto i = a.find(k); return i != a.end() && i->is_boolean() ? i->get<bool>() : d; }
 static bool has(const json& a, const char* k) { auto i = a.find(k); return i != a.end() && !i->is_null(); }
 
-static std::mutex g_outM, g_refM, g_winM, g_kbM; static std::atomic<bool> g_cancel{false}; static std::set<pid_t> g_own; static std::atomic<uint32_t> g_last{0};
+static std::mutex g_outM, g_refM, g_winM; static std::atomic<bool> g_cancel{false}; static std::set<pid_t> g_own; static std::atomic<uint32_t> g_last{0};
 static void emit(const json& j) { Str s = j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n"; std::lock_guard<std::mutex> l(g_outM); fwrite(s.data(), 1, s.size(), stdout); fflush(stdout); }
 
 // ---------- apps et fenêtres ----------
@@ -125,13 +125,14 @@ static bool target(const json& a, Win& w) {
 static Win must(const json& a) { Win w; if (!target(a, w)) fail(has(a, "window") ? "Fenêtre introuvable : " + str(a, "window") : "Aucune fenêtre ciblée, précise window.", "no_window"); return w; }
 
 // Si l'app passe devant toute seule, on rend la place à la tienne, sauf si TU viens de cliquer
+static std::atomic<bool> g_flash{false};
 struct Guard {
   pid_t before = frontPid(); bool stolen = false, back = false;
   static bool give(pid_t p) { CF<AXUIElementRef> a = AXUIElementCreateApplication(p); return setAttr(a, "AXFrontmost", kCFBooleanTrue); }
   void check(pid_t t) {
     if (!before || before == t) return; if (frontPid() == t) { stolen = true; back = give(before); }
     pid_t b = before; double t0 = nowMs();
-    std::thread([b, t, t0] { Pool p; while (nowMs() - t0 < 2500) { ms(40); if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) * 1000 < nowMs() - t0) return; if (frontPid() == t) { emit({{"event", "focus"}, {"restored", give(b)}}); } } }).detach();
+    std::thread([b, t, t0] { Pool p; while (nowMs() - t0 < 2500) { ms(40); if (g_flash) continue; if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) * 1000 < nowMs() - t0) return; if (frontPid() == t) { emit({{"event", "focus"}, {"restored", give(b)}}); } } }).detach();
   }
   void put(json& o) const { o["focusKept"] = !stolen || back; }
 };
@@ -190,10 +191,18 @@ static int score(const El& e, const Query& q) {
   }
   if (act(e)) s += 12; if (!e.enabled) s -= 25; if (e.w < 1) s -= 10; if (e.focus && q.name.empty()) s += 20; if (e.pwd) s -= 40; return s;
 }
-static bool pick(const std::vector<El>& v, const Query& q, El& out) { std::vector<std::pair<int, int>> r; for (int i = 0; i < (int)v.size(); i++) { int s = score(v[i], q); if (s > 0) r.push_back({-s, i}); } if ((int)r.size() < q.nth) return false; std::stable_sort(r.begin(), r.end(), [](auto& a, auto& b) { return a.first < b.first; }); out = v[r[q.nth - 1].second]; return true; }
+static bool pick(const std::vector<El>& v, const Query& q, El& out) { std::vector<std::pair<int, int>> r; bool plain = q.text && q.name.empty(); double big = 1; if (plain) for (auto& e : v) if (score(e, q) > 0) big = std::max(big, e.w * e.h); for (int i = 0; i < (int)v.size(); i++) { int s = score(v[i], q); if (s > 0) r.push_back({-s - (plain ? (int)(15 * v[i].w * v[i].h / big) : 0), i}); } if ((int)r.size() < q.nth) return false; std::stable_sort(r.begin(), r.end(), [](auto& a, auto& b) { return a.first < b.first; }); out = v[r[q.nth - 1].second]; return true; }
 static El resolve(const json& a, bool text) {
   needAx();
-  if (has(a, "ref")) { Str r = str(a, "ref"); int id = atoi(!r.empty() && (r[0] | 32) == 'e' ? r.c_str() + 1 : r.c_str()); std::lock_guard<std::mutex> l(g_refM); auto i = g_refs.find(id); if (i == g_refs.end() || !attr(i->second.el, "AXRole")) fail("Référence inconnue ou périmée, refais ui_snapshot.", "stale_ref"); g_last = i->second.win; return i->second; }
+  if (has(a, "ref")) {
+    Str r = str(a, "ref"); int id = atoi(!r.empty() && (r[0] | 32) == 'e' ? r.c_str() + 1 : r.c_str()); El e; { std::lock_guard<std::mutex> l(g_refM); auto i = g_refs.find(id); if (i == g_refs.end()) fail("Référence inconnue ou périmée : vise l'élément par son nom.", "stale_ref"); e = i->second; }
+    if (!attr(e.el, "AXRole")) {                                       // l'app a redessiné son interface : même rôle, même nom, un seul candidat
+      json q = {{"window", std::to_string(e.win)}}; Win w; std::vector<El> same; if (!e.name.empty() && target(q, w)) for (int i = 0; i < 5 && same.empty(); i++) { if (i) ms(60); for (auto& x : collect(w)) if (x.role == e.role && x.name == e.name) same.push_back(x); }
+      if (same.size() != 1) fail("Cet élément n'existe plus : vise-le par son nom.", "stale_ref"); e = same[0]; std::lock_guard<std::mutex> l(g_refM); g_refs[id] = e;
+    }
+    CGPoint P{0, 0}; CGSize S{0, 0}; CF<CFTypeRef> pv = attr(e.el, "AXPosition"), sv = attr(e.el, "AXSize"); if (pv && AXValueGetValue((AXValueRef)(CFTypeRef)pv, kAXValueTypeCGPoint, &P)) { e.x = P.x; e.y = P.y; } if (sv && AXValueGetValue((AXValueRef)(CFTypeRef)sv, kAXValueTypeCGSize, &S)) { e.w = S.width; e.h = S.height; }
+    g_last = e.win; return e;
+  }
   Win w = must(a); Query q; q.name = norm(str(a, "name")); q.role = norm(str(a, "role")); q.nth = std::max(1, (int)num(a, "nth", 1)); q.text = text; if (q.name.empty() && q.role.empty() && !text) fail("Précise name, role ou ref.", "bad_args");
   double end = nowMs() + num(a, "timeout", 4000); int pause = 25; bool menu = false;
   for (;;) {
@@ -207,25 +216,112 @@ static El resolve(const json& a, bool text) {
 
 // ---------- clavier et souris adressés à un processus ----------
 struct Key { CGKeyCode vk = 0xFFFF; CGEventFlags f = 0; };
+// Où se trouve chaque lettre sur CE clavier. Sur un AZERTY, la touche du « A » américain est un Q : Cmd+A deviendrait Cmd+Q et quitterait l'app.
+static std::mutex g_layM; static std::map<UniChar, std::pair<CGKeyCode, bool>> g_lay;
+static void readLayout() {                                            // fil principal uniquement : macOS l'exige
+  typedef void* (*Cur)(void); typedef CFTypeRef (*Prop)(void*, CFStringRef); typedef uint8_t (*Kbd)(void); typedef int32_t (*Tr)(const void*, uint16_t, uint16_t, uint32_t, uint32_t, uint32_t, uint32_t*, unsigned long, unsigned long*, UniChar*);
+  static void* lib = dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", RTLD_LAZY | RTLD_GLOBAL); (void)lib;
+  static Cur cur = (Cur)dlsym(RTLD_DEFAULT, "TISCopyCurrentKeyboardLayoutInputSource"); static Prop prop = (Prop)dlsym(RTLD_DEFAULT, "TISGetInputSourceProperty"); static Kbd kbd = (Kbd)dlsym(RTLD_DEFAULT, "LMGetKbdType"); static Tr tr = (Tr)dlsym(RTLD_DEFAULT, "UCKeyTranslate"); static CFStringRef* k = (CFStringRef*)dlsym(RTLD_DEFAULT, "kTISPropertyUnicodeKeyLayoutData");
+  if (!cur || !prop || !tr || !k) return; CF<CFTypeRef> src((CFTypeRef)cur()); if (!src) return; CFTypeRef d = prop((void*)(CFTypeRef)src, *k); if (!d) return; const void* kl = CFDataGetBytePtr((CFDataRef)d); std::map<UniChar, std::pair<CGKeyCode, bool>> m;
+  for (int shift = 0; shift < 2; shift++) for (uint16_t c = 0; c < 51; c++) { uint32_t dead = 0; unsigned long n = 0; UniChar u[4]; if (!tr(kl, c, 3, shift ? 2 : 0, kbd ? kbd() : 0, 1, &dead, 4, &n, u) && n == 1 && u[0] > 32) m.insert({u[0], {c, shift == 1}}); }
+  std::lock_guard<std::mutex> l(g_layM); g_lay.swap(m);
+}
 static Key parse(const Str& s) {
   static const std::map<Str, int> m = {{"enter", 36}, {"return", 36}, {"entree", 36}, {"tab", 48}, {"space", 49}, {"espace", 49}, {"backspace", 51}, {"delete", 117}, {"suppr", 117}, {"esc", 53}, {"escape", 53}, {"echap", 53}, {"left", 123}, {"gauche", 123}, {"right", 124}, {"droite", 124}, {"down", 125}, {"bas", 125}, {"up", 126}, {"haut", 126}, {"home", 115}, {"end", 119}, {"pageup", 116}, {"pagedown", 121}, {"f1", 122}, {"f2", 120}, {"f3", 99}, {"f4", 118}, {"f5", 96}, {"f6", 97}, {"f7", 98}, {"f8", 100}, {"f9", 101}, {"f10", 109}, {"f11", 103}, {"f12", 111}};
   static const std::map<char, int> c = {{'a', 0}, {'s', 1}, {'d', 2}, {'f', 3}, {'h', 4}, {'g', 5}, {'z', 6}, {'x', 7}, {'c', 8}, {'v', 9}, {'b', 11}, {'q', 12}, {'w', 13}, {'e', 14}, {'r', 15}, {'y', 16}, {'t', 17}, {'1', 18}, {'2', 19}, {'3', 20}, {'4', 21}, {'6', 22}, {'5', 23}, {'9', 25}, {'7', 26}, {'8', 28}, {'0', 29}, {'o', 31}, {'u', 32}, {'i', 34}, {'p', 35}, {'l', 37}, {'j', 38}, {'k', 40}, {',', 43}, {'n', 45}, {'m', 46}, {'.', 47}};
   Key k; Str n = norm(s), cur; std::vector<Str> p; for (char ch : n) { if (ch == '+' && !cur.empty()) { p.push_back(cur); cur.clear(); } else if (ch != ' ') cur += ch; } if (!cur.empty()) p.push_back(cur);
-  for (auto& x : p) { if (x == "cmd" || x == "command" || x == "win" || x == "ctrl" || x == "control") k.f |= kCGEventFlagMaskCommand; else if (x == "ctl" || x == "maccontrol") k.f |= kCGEventFlagMaskControl; else if (x == "shift" || x == "maj") k.f |= kCGEventFlagMaskShift; else if (x == "alt" || x == "option") k.f |= kCGEventFlagMaskAlternate; else { auto i = m.find(x); if (i != m.end()) k.vk = (CGKeyCode)i->second; else if (x.size() == 1 && c.count(x[0])) k.vk = (CGKeyCode)c.at(x[0]); } }
+  for (auto& x : p) { if (x == "cmd" || x == "command" || x == "win" || x == "ctrl" || x == "control") k.f |= kCGEventFlagMaskCommand; else if (x == "ctl" || x == "maccontrol") k.f |= kCGEventFlagMaskControl; else if (x == "shift" || x == "maj") k.f |= kCGEventFlagMaskShift; else if (x == "alt" || x == "option") k.f |= kCGEventFlagMaskAlternate; else { auto i = m.find(x); if (i != m.end()) k.vk = (CGKeyCode)i->second; else if (x.size() == 1) { bool ok = false; { std::lock_guard<std::mutex> l(g_layM); auto z = g_lay.find((UniChar)(unsigned char)x[0]); if (z != g_lay.end()) { k.vk = z->second.first; if (z->second.second && !(k.f & kCGEventFlagMaskCommand)) k.f |= kCGEventFlagMaskShift; ok = true; } } if (!ok && c.count(x[0])) k.vk = (CGKeyCode)c.at(x[0]); } } }
   if (k.vk == 0xFFFF) fail("Touche inconnue : " + s, "bad_args"); return k;
 }
-static void press(pid_t p, const Key& k) { for (int d = 1; d >= 0; d--) { CF<CGEventRef> e = CGEventCreateKeyboardEvent(nullptr, k.vk, d); CGEventSetFlags(e, k.f); CGEventPostToPid(p, e); ms(8); } }
-static void typeTo(pid_t p, const Str& t) {
+// macOS ne donne le clavier qu'à l'app active. On dit à la seule app visée qu'elle l'est, sans la passer devant : ta fenêtre reste
+// au premier plan et garde ton clavier. Même principe que yabai et cua-driver (licence MIT) ; sans ces fonctions, on reste sur l'API publique.
+struct Sky {
+  typedef int (*Psn)(pid_t, uint64_t*); typedef int (*Rec)(const uint64_t*, const uint8_t*); typedef void (*Post)(pid_t, CGEventRef); Psn psn; Rec rec; Post post; CGEventSourceRef src;
+  Sky() { dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_GLOBAL); psn = (Psn)dlsym(RTLD_DEFAULT, "GetProcessForPID"); rec = (Rec)dlsym(RTLD_DEFAULT, "SLPSPostEventRecordTo"); post = (Post)dlsym(RTLD_DEFAULT, "SLEventPostToPid"); if (auto c = (uint32_t(*)(void))dlsym(RTLD_DEFAULT, "CGSMainConnectionID")) c(); src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState); if (src) CGEventSourceSetLocalEventsSuppressionInterval(src, 0); }
+};
+static Sky& sky() { static Sky s; return s; }
+static bool record(pid_t p, uint32_t win, uint8_t kind, uint8_t sub) {
+  uint64_t n = 0; if (!sky().psn || !sky().rec || sky().psn(p, &n)) return false; uint8_t r[0xF8] = {0}; r[4] = 0xF8; r[8] = kind; memcpy(r + 0x3C, &win, 4); if (kind == 0x0D) r[0x8A] = sub; else { r[0x3A] = 0x10; memset(r + 0x20, 0xFF, 16); } return sky().rec(&n, r) == 0;
+}
+struct Active {
+  pid_t p; uint32_t w; bool on = false;
+  Active(pid_t p_, uint32_t w_) : p(p_), w(w_) { if ((w & 0x40000000) || frontPid() == p) return; on = record(p, w, 0x0D, 1); if (!on) return; ms(35); record(p, w, 1, 0); record(p, w, 2, 0); ms(45); }
+  ~Active() { if (on) record(p, w, 0x0D, 2); }
+};
+static void deliver(pid_t p, CGEventRef e) { if (!p) CGEventPost(kCGHIDEventTap, e); else if (sky().post) sky().post(p, e); else CGEventPostToPid(p, e); }   // p = 0 : vrai clavier, pendant une bascule éclair
+static void press(pid_t p, const Key& k) { for (int d = 1; d >= 0; d--) { CF<CGEventRef> e = CGEventCreateKeyboardEvent(sky().src, k.vk, d); CGEventSetFlags(e, d ? k.f : k.f & ~(CGEventFlags)kCGEventFlagMaskCommand); deliver(p, e); ms(8); } }
+// Un caractère par événement : regroupés, Chromium en perd quand l'app n'est pas devant
+static void typeTo(pid_t p, const Str& t, const std::function<bool()>& go = nullptr) {
   CF<CFStringRef> s = cs(t); CFIndex n = CFStringGetLength(s); std::vector<UniChar> u((size_t)n); CFStringGetCharacters(s, CFRangeMake(0, n), u.data());
-  for (CFIndex i = 0; i < n;) { if (u[i] == '\r') { i++; continue; } if (u[i] == '\n') { Key k; k.vk = 36; k.f = kCGEventFlagMaskShift; press(p, k); i++; continue; } CFIndex j = i; while (j < n && j - i < 18 && u[j] != '\n' && u[j] != '\r') j++; if (j < n && u[j - 1] >= 0xD800 && u[j - 1] < 0xDC00 && j - i > 1) j--; for (int d = 1; d >= 0; d--) { CF<CGEventRef> e = CGEventCreateKeyboardEvent(nullptr, 0, d); CGEventSetFlags(e, 0); CGEventKeyboardSetUnicodeString(e, (UniCharCount)(j - i), &u[i]); CGEventPostToPid(p, e); } ms(6); i = j; }
+  for (CFIndex i = 0, c = 0; i < n; c++) {
+    if (c % 32 == 31) { ms(12); if (go && !go()) fail("Interrompu : tu as repris la main.", "user_busy"); } if (g_cancel) fail("Annulé.", "cancelled");
+    if (u[i] == '\r') { i++; continue; } if (u[i] == '\n' || u[i] == '\t') { Key k; k.vk = u[i] == '\n' ? 36 : 48; k.f = u[i] == '\n' ? kCGEventFlagMaskShift : 0; press(p, k); i++; continue; }   // Maj+Retour : jamais d'envoi accidentel
+    CFIndex m = u[i] >= 0xD800 && u[i] < 0xDC00 && i + 1 < n ? 2 : 1; for (int d = 1; d >= 0; d--) { CF<CGEventRef> e = CGEventCreateKeyboardEvent(sky().src, 0, d); CGEventSetFlags(e, 0); CGEventKeyboardSetUnicodeString(e, (UniCharCount)m, &u[i]); deliver(p, e); } ms(3); i += m;
+  }
 }
 static void clickPid(pid_t p, uint32_t win, CGPoint at, bool right, int n) {
   for (int i = 1; i <= n; i++) for (int d = 0; d < 2; d++) { CF<CGEventRef> e = CGEventCreateMouseEvent(nullptr, right ? (d ? kCGEventRightMouseUp : kCGEventRightMouseDown) : (d ? kCGEventLeftMouseUp : kCGEventLeftMouseDown), at, right ? kCGMouseButtonRight : kCGMouseButtonLeft); CGEventSetIntegerValueField(e, kCGMouseEventClickState, i); CGEventSetIntegerValueField(e, (CGEventField)91, win); CGEventSetIntegerValueField(e, (CGEventField)92, win); CGEventPostToPid(p, e); ms(15); }
 }
 
 // ---------- actions ----------
-static Str deep(const El& e) { Str s = u8(attr(e.el, "AXValue")); if (s.empty()) { Win w; w.el = e.el; std::vector<El> v; walk(w.el, w, v, nowMs() + 600, 0, nullptr); for (auto& x : v) if (x.role == "AXStaticText") s += x.name + " "; } return s; }
-static int check(const El& e, const Str& want, int t) { Str n = bare(want), raw = norm(want), last; if (raw.empty()) return 1; double end = nowMs() + t; for (;;) { Str v = deep(e), b = bare(v); last = b; if (n.empty() ? norm(v).find(raw) != Str::npos : b.find(n) != Str::npos) return 1; if (nowMs() > end) return last.empty() ? -1 : 0; ms(30); } }
+// ---------- champs de texte ----------
+// Même règle que sous Windows : lire, remplacer en une fois, relire. Un texte présent deux fois n'est jamais « vérifié ».
+static std::mutex g_writeM;
+static Str tidy(const Str& s) {
+  Str o; for (size_t i = 0; i < s.size(); i++) { unsigned char c = s[i], d = i + 1 < s.size() ? s[i + 1] : 0, e = i + 2 < s.size() ? s[i + 2] : 0; if (c == 0xE2 && d == 0x80 && (e == 0x8B || e == 0x8C)) { i += 2; continue; } if (c == 0xEF && d == 0xBB && e == 0xBF) { i += 2; continue; } if (c == 0xC2 && d == 0xA0) { o += ' '; i++; continue; } o += (char)c; }
+  while (!o.empty() && (o.back() == '\n' || o.back() == '\r' || o.back() == ' ')) o.pop_back(); return o;
+}
+static bool hasKids(const El& e) { CF<CFTypeRef> c = attr(e.el, "AXChildren"); return c && CFGetTypeID(c) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)(CFTypeRef)c) > 0; }
+// Contenu réel. Le texte d'invite (« Taper un message ») compte comme vide.
+static Str content(const El& e) {
+  Str v = tidy(u8(attr(e.el, "AXValue"))); if (v.empty()) { Win w; std::vector<El> k; walk(e.el, w, k, nowMs() + 600, 0, nullptr); Str a; for (auto& x : k) if (x.role == "AXStaticText" && !x.name.empty()) a += (a.empty() ? "" : "\n") + x.name; v = tidy(a); }
+  if (!v.empty() && (norm(v) == norm(e.name) || norm(v) == norm(u8(attr(e.el, "AXPlaceholderValue"))))) v.clear(); return v;
+}
+enum { NON = 0, OUI = 1, DEUX = 2, MELANGE = 3 };
+static size_t countOf(const Str& h, const Str& n) { size_t c = 0, i = 0; while (!n.empty() && (i = h.find(n, i)) != Str::npos) { c++; i += n.size(); } return c; }
+static int compare(const Str& got, const Str& want) {
+  Str g = bare(got), w = bare(want); if (w.empty()) { auto sq = [](const Str& s) { Str o; for (char c : norm(s)) if (c != ' ') o += c; return o; }; g = sq(got); w = sq(want); if (w.empty()) return g.empty() ? OUI : NON; }
+  if (g == w) return OUI; size_t n = countOf(g, w); if (n > 1) return DEUX; if (n == 1) return MELANGE; size_t k = w.size() * 2 / 5;
+  return w.size() > 24 && g.size() * 10 >= w.size() * 9 && g.size() * 10 <= w.size() * 11 && countOf(g, w.substr(0, k)) == 1 && countOf(g, w.substr(w.size() - k)) == 1 ? OUI : NON;
+}
+static int settle(const El& e, const Str& want, int quiet, int max, Str& got) {
+  double t0 = nowMs(), moved = t0; bool first = true, sure = false; Str prev;
+  for (int i = 0;; i++) { got = content(e); int c = compare(got, want); if (c == OUI) { if (sure) return c; sure = true; ms(60); continue; } sure = false; if (first || got != prev) { if (!first) moved = nowMs(); prev = got; first = false; } if (nowMs() - moved > quiet || nowMs() - t0 > max || g_cancel) return c; ms(i < 6 ? 15 : 40); }
+}
+static bool perform(AXUIElementRef e, const char* k);
+static bool settable(const El& e, const char* k) { Boolean st = false; return AXUIElementIsAttributeSettable(e.el, cs(k), &st) == kAXErrorSuccess && st; }
+static CFIndex length16(const Str& s) { return CFStringGetLength(cs(s)); }
+static bool range(const El& e, CFIndex at, CFIndex len) {
+  CFRange r = CFRangeMake(at, len), g = CFRangeMake(-1, 0); CF<AXValueRef> v = AXValueCreate(kAXValueTypeCFRange, &r); if (!v || !setAttr(e.el, "AXSelectedTextRange", (AXValueRef)v)) return false;
+  for (int i = 0; i < 6; i++) { CF<CFTypeRef> c = attr(e.el, "AXSelectedTextRange"); if (c && AXValueGetValue((AXValueRef)(CFTypeRef)c, kAXValueTypeCFRange, &g) && g.length >= len && (len || g.location >= at)) return true; ms(20); } return false;
+}
+static bool focused(const El& e) { return u8(attr(e.el, "AXFocused")) == "1"; }
+static bool takeFocus(const El& e) { for (int i = 0; i < 3; i++) { if (focused(e)) return true; setAttr(e.el, "AXFocused", kCFBooleanTrue); for (int j = 0; j < 8; j++) { ms(20); if (focused(e)) return true; } } return false; }
+static Key shortcut(const char* s) { return parse(s); }
+static void selectAll(const El& e, pid_t to, const Str& cur) { if (!cur.empty() && range(e, 0, length16(u8(attr(e.el, "AXValue"))))) return; press(to, shortcut("cmd+a")); ms(30); }
+static bool clearField(const El& e, pid_t to) { for (int i = 0; i < 2; i++) { Str c = content(e); if (c.empty()) return true; if (!focused(e) && !takeFocus(e)) return false; selectAll(e, to, c); Key k; k.vk = 51; press(to, k); for (double end = nowMs() + 700; nowMs() < end; ms(25)) if (content(e).empty()) return true; } return content(e).empty(); }
+// Bascule éclair : l'app passe devant quelques dizaines de ms, quand tu ne tapes pas, puis te rend la place
+static double since(CGEventType t) { return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, t) * 1000; }
+static json flash(pid_t p, AXUIElementRef win, const std::function<void()>& work) {
+  double t0 = nowMs(); while (std::min({since(kCGEventKeyDown), since(kCGEventLeftMouseDown), since(kCGEventRightMouseDown)}) < (nowMs() - t0 < 5000 ? 600 : 320)) { if (g_cancel) fail("Annulé.", "cancelled"); if (nowMs() - t0 > 12000) fail("Tu tapes en ce moment : je n'ai pas pris le clavier.", "user_busy"); ms(15); }
+  double waited = nowMs() - t0, t1 = nowMs(); pid_t prev = frontPid(); g_flash = true; struct R { ~R() { g_flash = false; } } r_; if (win) perform(win, "AXRaise");
+  if (prev != p) { Guard::give(p); for (int i = 0; i < 60 && frontPid() != p; i++) ms(15); if (frontPid() != p) fail("macOS a refusé la bascule éclair.", "denied"); ms(60); }
+  Str err, code; try { work(); } catch (Fail& f) { err = f.msg; code = f.code; } bool back = prev == p || !prev || Guard::give(prev); if (!err.empty()) fail(err, code);
+  return {{"ms", (int)(nowMs() - t1)}, {"waitedMs", (int)waited}, {"handedBack", back}};
+}
+static std::map<uint32_t, std::pair<El, double>> g_field; static std::mutex g_fieldM;
+static void setField(uint32_t w, const El* e) { std::lock_guard<std::mutex> l(g_fieldM); if (e) g_field[w] = {*e, nowMs()}; else g_field.erase(w); }
+static bool lastField(uint32_t w, El& e) { std::lock_guard<std::mutex> l(g_fieldM); auto i = g_field.find(w); if (i == g_field.end() || nowMs() - i->second.second > 90000) return false; e = i->second.first; return (bool)attr(e.el, "AXRole"); }
+static bool isDoc(const El& e) { static const std::set<Str> d = {"com.apple.textedit", "com.apple.notes", "com.apple.iwork.pages", "com.microsoft.word"}; std::lock_guard<std::mutex> l(g_winM); auto i = g_wins.find(e.win); return i != g_wins.end() && e.role == "AXTextArea" && (d.count(norm(i->second.bundle)) || !u8(attr(i->second.el, "AXDocument")).empty()); }
+// Presse-papiers prêté : le tien est mis de côté puis rendu, sauf si tu as copié autre chose entre-temps
+struct Clip {
+  id pb = msg(cls("NSPasteboard"), "generalPasteboard"), keep = msg(msg(cls("NSMutableArray"), "alloc"), "init"); long mine = -1;
+  Clip() { id items = msg(pb, "pasteboardItems"); for (unsigned long i = 0, n = items ? msg<unsigned long>(items, "count") : 0; i < n; i++) { id it = msg(items, "objectAtIndex:", i), cp = msg(msg(msg(cls("NSPasteboardItem"), "alloc"), "init"), "autorelease"), ty = msg(it, "types"); for (unsigned long j = 0, m = msg<unsigned long>(ty, "count"); j < m; j++) { id t = msg(ty, "objectAtIndex:", j), d = msg(it, "dataForType:", t); if (d) msg<BOOL>(cp, "setData:forType:", d, t); } msg<void>(keep, "addObject:", cp); } }
+  void put(id objects) { msg<long>(pb, "clearContents"); msg<BOOL>(pb, "writeObjects:", objects); mine = msg<long>(pb, "changeCount"); }
+  // Les gestionnaires de presse-papiers sont priés d'ignorer ce passage
+  void text(const Str& s) { id it = msg(msg(msg(cls("NSPasteboardItem"), "alloc"), "init"), "autorelease"), a = msg(cls("NSMutableArray"), "array"); msg<BOOL>(it, "setString:forType:", (id)(CFStringRef)cs(s), (id)(CFStringRef)cs("public.utf8-plain-text")); for (const char* t : {"org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"}) msg<BOOL>(it, "setString:forType:", (id)(CFStringRef)cs(""), (id)(CFStringRef)cs(t)); msg<void>(a, "addObject:", it); put(a); }
+  ~Clip() { if (mine >= 0 && msg<long>(pb, "changeCount") == mine) { msg<long>(pb, "clearContents"); if (msg<unsigned long>(keep, "count")) msg<BOOL>(pb, "writeObjects:", keep); } msg<void>(keep, "release"); }
+};
 static bool perform(AXUIElementRef e, const char* k) { AXError r = AXUIElementPerformAction(e, cs(k)); return r == kAXErrorSuccess || r == kAXErrorCannotComplete; }   // CannotComplete : l'action ouvre une boîte modale
 static bool can(AXUIElementRef e, const char* k) { CFArrayRef a = nullptr; if (AXUIElementCopyActionNames(e, &a) != kAXErrorSuccess || !a) return false; CF<CFArrayRef> h(a); for (CFIndex i = 0; i < CFArrayGetCount(a); i++) if (u8(CFArrayGetValueAtIndex(a, i)) == k) return true; return false; }
 static json opClick(const json& a) {
@@ -238,15 +334,54 @@ static json opClick(const json& a) {
     CF<CFTypeRef> up = attr(e.el, "AXParent"); for (int i = 0; how.empty() && up && i < 3; i++) { AXUIElementRef u = (AXUIElementRef)(CFTypeRef)up; Str r = u8(attr(u, "AXRole")); if (r == "AXWindow" || r == "AXWebArea" || r == "AXScrollArea") break; if (can(u, "AXPress") && perform(u, "AXPress")) how = "parent-press"; else if (r == "AXRow" && setAttr(u, "AXSelected", kCFBooleanTrue)) how = "select"; up = attr(u, "AXParent"); }
   }
   if (how.empty()) { if (e.w < 1) fail("Élément sans position ni action : " + e.name, "no_action"); if (can(e.el, "AXScrollToVisible")) perform(e.el, "AXScrollToVisible"); clickPid(e.pid, e.win, CGPointMake(e.x + e.w / 2, e.y + e.h / 2), right, dbl ? 2 : 1); how = "event"; }
-  ms(20); g.check(e.pid); json o = {{"how", how}, {"element", elJson(e)}}; g.put(o); return o;
+  ms(20); g.check(e.pid); setField(e.win, nullptr); json o = {{"how", how}, {"element", elJson(e)}}; g.put(o); return o;
 }
 static json opSet(const json& a) {
-  El e = resolve(a, true); if (e.pwd) fail("Champ mot de passe : c'est à toi de le remplir.", "password"); Str text = str(a, "text"); bool append = flag(a, "append"); Guard g; Str how, cur = append ? u8(attr(e.el, "AXValue")) : ""; int ver = 0; Boolean st = false;
-  if (!flag(a, "flash") && AXUIElementIsAttributeSettable(e.el, cs("AXValue"), &st) == kAXErrorSuccess && st && setAttr(e.el, "AXValue", (CFStringRef)cs(cur + text)) && (ver = check(e, cur + text, 260)) == 1) how = "value";
-  if (how.empty()) { std::lock_guard<std::mutex> l(g_kbM); setAttr(e.el, "AXFocused", kCFBooleanTrue); ms(40); if (!append && !bare(deep(e)).empty()) { Key k; k.vk = 0; k.f = kCGEventFlagMaskCommand; press(e.pid, k); ms(25); } typeTo(e.pid, text); ver = check(e, text, 1200); how = "ghost"; if (ver == 0 && !text.empty()) fail("Le champ contient autre chose que le texte demandé. Rien n'a été envoyé.", "unverified"); }
-  g.check(e.pid); json o = {{"how", how}, {"element", elJson(e)}, {"verified", ver == 1}}; if (ver == -1) o["note"] = "Texte tapé, mais ce champ ne se laisse pas relire."; g.put(o); return o;
+  std::lock_guard<std::mutex> one(g_writeM); El e = resolve(a, true); if (e.pwd && !flag(a, "allowPassword")) fail("Champ mot de passe : c'est à toi de le remplir.", "password");
+  Str text; for (char c : str(a, "text")) if (c != '\r') text += c; bool append = flag(a, "append"), front = flag(a, "flash"), keys = front || flag(a, "keys"), allow = flag(a, "allowFlash", true), kept = false, blind = false; Guard g; json fl; const char* how = nullptr;
+  Str cur = e.pwd ? "" : content(e), got = cur; int st = NON;
+  if (!has(a, "append") && !flag(a, "replace") && !cur.empty() && !text.empty() && compare(cur, text) == NON && isDoc(e)) { append = kept = true; text = "\n" + text; }   // document déjà rempli : on ajoute, on n'efface pas
+  Str want = append && !cur.empty() ? cur + text : text; bool rich = hasKids(e) && !isDoc(e);
+  if (!append && !text.empty() && !cur.empty() && compare(cur, want) == OUI) { how = "already"; st = OUI; }
+  if (!how && !keys && !rich && !e.pwd && settable(e, "AXSelectedText") && (append || isDoc(e))) { CFIndex n = length16(u8(attr(e.el, "AXValue"))); if ((append ? range(e, n, 0) : range(e, 0, n)) && setAttr(e.el, "AXSelectedText", (CFStringRef)cs(text)) && (st = settle(e, want, 300, 1500, got)) == OUI) how = "insert"; }   // garde la mise en forme et l'annulation
+  if (!how && !keys && !rich && content(e) == cur && settable(e, "AXValue") && setAttr(e.el, "AXValue", (CFStringRef)cs(want))) { if (e.pwd) { how = "value"; blind = true; } else if ((st = settle(e, want, 350, 1500, got)) == OUI) how = "value"; }
+  if (!how) {
+    struct Way { const char* how; bool front, paste; }; std::vector<Way> ways; if (!front) { ways.push_back({"ghost", false, false}); ways.push_back({"ghost-paste", false, true}); } if (allow) { ways.push_back({"flash", true, false}); ways.push_back({"flash-paste", true, true}); }
+    AXUIElementRef win = nullptr; CF<AXUIElementRef> hold; { std::lock_guard<std::mutex> l(g_winM); auto i = g_wins.find(e.win); if (i != g_wins.end()) { hold = i->second.el; win = hold; } } int tries = 0; Str err, code;
+    for (auto& y : ways) {
+      for (int round = 0; round < 2 && !how; round++) {
+        Str was = e.pwd ? "" : content(e); if (tries && compare(was, want) == OUI) { how = y.how; st = OUI; got = was; break; }   // arrivé entre-temps : surtout ne pas réécrire
+        bool whole = !append || tries || was != cur; Str put = whole ? want : text; bool typed = false;
+        auto work = [&](pid_t to) {
+          bool f = takeFocus(e); if (!f && !to) f = true; if (!f) fail("Le curseur ne va pas dans ce champ.", "no_focus"); if (put.empty()) { clearField(e, to); return; }
+          if (whole) { if (!was.empty()) clearField(e, to); if (!content(e).empty()) selectAll(e, to, content(e)); } else { if (!range(e, length16(u8(attr(e.el, "AXValue"))), 0)) press(to, shortcut("cmd+down")); }
+          tries++; typed = true; if (y.paste) { Clip c; c.text(put); press(to, shortcut("cmd+v")); if (!e.pwd) settle(e, want, 1200, 6000, got); else ms(400); } else typeTo(to, put, to ? std::function<bool()>() : [&] { return frontPid() == e.pid; });
+        };
+        try { if (y.front) { json f = flash(e.pid, win, [&] { work(0); ms(40); }); if (fl.is_null()) fl = f; else fl["ms"] = fl["ms"].get<int>() + f["ms"].get<int>(); } else { Active on(e.pid, e.win); work(e.pid); if (typed && !e.pwd) settle(e, want, 900, 5000 + 25 * (int)put.size(), got); } } catch (Fail& f) { err = f.msg; code = f.code; if (g_cancel) throw; break; }
+        g.check(e.pid); if (e.pwd) { how = y.how; blind = true; break; } st = settle(e, want, 900, 4000 + 25 * (int)put.size(), got); if (st == OUI) { how = y.how; break; }
+        if (got.empty() && was.empty() && !put.empty() && y.front) { how = y.how; blind = true; break; } if (got == was) break;
+      }
+      if (how) break;
+    }
+    if (!how) { got = content(e); Str in = got.empty() ? " Le champ est vide." : " Le champ contient : « " + clip(got, 200) + " »."; if (code == "user_busy" || code == "denied") fail(err + in, code); if (!allow && got == cur) fail("Ce champ refuse l'écriture en arrière-plan, et la bascule éclair est désactivée dans Toby Bridge.", "needs_flash"); fail("Je n'ai pas réussi à écrire ce texte proprement." + in, "unverified"); }
+  }
+  g.check(e.pid); setField(e.win, &e); json o = {{"how", how}, {"element", elJson(e)}, {"verified", st == OUI}}; if (!e.pwd) o["field"] = clip(got, 300); if (kept) o["note"] = "Le document contenait déjà du texte : ajouté à la fin. replace:true pour tout remplacer."; if (blind && !e.pwd) o["note"] = "Texte envoyé, mais ce champ ne se laisse pas relire : vérifie avec screenshot avant d'aller plus loin."; if (!fl.is_null()) o["flash"] = fl; g.put(o); return o;
 }
-static json opKey(const json& a) { Win w = must(a); Key k = parse(has(a, "keys") ? str(a, "keys") : str(a, "key")); Guard g; std::lock_guard<std::mutex> l(g_kbM); for (int i = 0, n = std::min(50, std::max(1, (int)num(a, "times", 1))); i < n; i++) press(w.pid, k); g.check(w.pid); El e; e.name = w.title; e.role = "AXWindow"; CGPoint p{0, 0}; CGSize s{0, 0}; CF<CFTypeRef> P = attr(w.el, "AXPosition"), S = attr(w.el, "AXSize"); if (P) AXValueGetValue((AXValueRef)(CFTypeRef)P, kAXValueTypeCGPoint, &p); if (S) AXValueGetValue((AXValueRef)(CFTypeRef)S, kAXValueTypeCGSize, &s); e.x = p.x; e.y = p.y; e.w = s.width; e.h = s.height; json o = {{"how", "ghost"}, {"element", elJson(e)}}; g.put(o); return o; }
+static json place(const Win& w) { El e; e.name = w.title; e.role = "AXWindow"; CGPoint p{0, 0}; CGSize s{0, 0}; CF<CFTypeRef> P = attr(w.el, "AXPosition"), S = attr(w.el, "AXSize"); if (P) AXValueGetValue((AXValueRef)(CFTypeRef)P, kAXValueTypeCGPoint, &p); if (S) AXValueGetValue((AXValueRef)(CFTypeRef)S, kAXValueTypeCGSize, &s); e.x = p.x; e.y = p.y; e.w = s.width; e.h = s.height; return elJson(e); }
+static json opKey(const json& a) {
+  std::lock_guard<std::mutex> one(g_writeM); Key k = parse(has(a, "keys") ? str(a, "keys") : str(a, "key")); El f; bool in = false; Win w; if (has(a, "ref") || has(a, "name")) { f = resolve(a, flag(a, "intoField")); in = true; json q = {{"window", std::to_string(f.win)}}; w = must(q); } else { w = must(a); in = lastField(w.id, f); }
+  Guard g; int n = std::min(50, std::max(1, (int)num(a, "times", 1))); json o; bool front = flag(a, "flash");
+  if (front && flag(a, "allowFlash", true)) { o["flash"] = flash(w.pid, w.el, [&] { if (in) takeFocus(f); for (int i = 0; i < n; i++) press(0, k); }); o["how"] = "flash"; }
+  else { Active on(w.pid, w.id); if (in && !focused(f)) takeFocus(f); for (int i = 0; i < n; i++) press(w.pid, k); ms(30); o["how"] = "ghost"; }
+  g.check(w.pid); o["element"] = in ? elJson(f) : place(w); g.put(o); return o;
+}
+static json opType(const json& a) { std::lock_guard<std::mutex> one(g_writeM); Win w = must(a); El f; bool in = lastField(w.id, f); json fl = flash(w.pid, w.el, [&] { if (in) takeFocus(f); typeTo(0, str(a, "text"), [&] { return frontPid() == w.pid; }); ms(30); }); return {{"physical", true}, {"how", "flash"}, {"flash", fl}, {"window", w.id}, {"title", clip(w.title, 80)}}; }
+static json opItems(const json& a) {
+  Win w = must(a); double t0 = nowMs(); auto v = collect(w); for (int i = 0; i < 10 && !ready(v) && nowMs() - t0 < 2500; i++) { ms(150); auto z = collect(w); if (z.size() > v.size()) v = z; else if (v.size() > 3) break; }
+  CGPoint p{0, 0}; CGSize s{0, 0}; CF<CFTypeRef> P = attr(w.el, "AXPosition"), S = attr(w.el, "AXSize"); if (P) AXValueGetValue((AXValueRef)(CFTypeRef)P, kAXValueTypeCGPoint, &p); if (S) AXValueGetValue((AXValueRef)(CFTypeRef)S, kAXValueTypeCGSize, &s); json l = json::array(); size_t lim = (size_t)std::min(3000.0, num(a, "limit", 1500));
+  for (auto& e : v) { if (l.size() >= lim) break; if (e.name.empty() && e.value.empty() && !act(e)) continue; json j = {{"ref", "e" + std::to_string(addRef(e))}, {"role", roleName(e)}, {"name", clip(e.name.empty() ? e.aid : e.name, 1500)}, {"x", (int)e.x}, {"y", (int)e.y}, {"w", (int)e.w}, {"h", (int)e.h}}; if (!e.pwd && !e.value.empty() && e.value != e.name) j["value"] = clip(e.value, 1500); if (e.w < 1 || e.x + e.w <= p.x || e.x >= p.x + s.width || e.y + e.h <= p.y || e.y >= p.y + s.height) j["off"] = true; if (!e.enabled) j["disabled"] = true; if (e.focus) j["focus"] = true; if (e.sel) j["selected"] = true; l.push_back(std::move(j)); }
+  return {{"items", l}, {"window", {{"id", w.id}, {"title", w.title}, {"app", w.name}, {"x", (int)p.x}, {"y", (int)p.y}, {"w", (int)s.width}, {"h", (int)s.height}}}, {"readMs", (int)(nowMs() - t0)}};
+}
 static json opScroll(const json& a) {
   Win w = must(a); Str d = norm(str(a, "direction")); int n = std::min(100, std::max(1, (int)num(a, "amount", 3))); bool up = d == "up" || d == "haut", hor = d == "left" || d == "right" || d == "gauche" || d == "droite", neg = up || d == "left" || d == "gauche"; auto v = collect(w); const El* b = nullptr; for (auto& e : v) if (e.role == "AXScrollArea" && (!b || e.w * e.h > b->w * b->h)) b = &e; if (!b) for (auto& e : v) if (e.role == "AXWebArea") { b = &e; break; }
   Guard g; json o; if (b) { CF<CFTypeRef> bar = attr(b->el, hor ? "AXHorizontalScrollBar" : "AXVerticalScrollBar"); if (bar) { AXUIElementRef r = (AXUIElementRef)(CFTypeRef)bar; double x = atof(u8(attr(r, "AXValue")).c_str()); x = std::min(1.0, std::max(0.0, x + (neg ? -0.12 : 0.12) * n)); CF<CFNumberRef> f = CFNumberCreate(nullptr, kCFNumberDoubleType, &x); if (setAttr(r, "AXValue", (CFNumberRef)f)) { o["how"] = "scrollbar"; o["percent"] = (int)(x * 100); } } o["element"] = elJson(*b); }
@@ -262,10 +397,10 @@ static json opSnapshot(const json& a) {
 static json opWait(const json& a) {
   double t0 = nowMs(), end = t0 + num(a, "timeout", 10000); Str name = norm(str(a, "name")), gone = norm(str(a, "gone")); Query q; q.name = name.empty() ? gone : name; q.role = norm(str(a, "role")); int pause = 25; auto el = [&] { return (int)(nowMs() - t0); };
   if (q.name.empty() && q.role.empty() && !has(a, "window")) { ms((int)std::min(30000.0, num(a, "ms", 200))); return {{"waitedMs", el()}}; }
-  for (;;) { Win w; bool h = target(a, w); if (h) { if (q.name.empty() && q.role.empty()) return {{"window", w.id}, {"waitedMs", el()}}; auto v = collect(w); El e; bool f = pick(v, q, e); if (f && gone.empty()) return {{"element", elJson(e)}, {"ref", "e" + std::to_string(addRef(e))}, {"waitedMs", el()}}; if (!f && !gone.empty()) return {{"gone", true}, {"waitedMs", el()}}; } else if (!gone.empty()) return {{"gone", true}, {"waitedMs", el()}}; if (g_cancel) fail("Annulé.", "cancelled"); if (nowMs() > end) fail("Délai dépassé en attendant : " + (q.name.empty() ? str(a, "window") : q.name), "timeout"); ms(pause); pause = std::min(200, pause * 2); }
+  for (;;) { Win w; bool h = target(a, w); if (h) { if (q.name.empty() && q.role.empty()) return {{"window", w.id}, {"waitedMs", el()}}; auto v = collect(w); El e; bool f = pick(v, q, e); if (f && flag(a, "enabled") && !e.enabled) f = false; if (f && gone.empty()) return {{"element", elJson(e)}, {"ref", "e" + std::to_string(addRef(e))}, {"waitedMs", el()}}; if (!f && !gone.empty()) return {{"gone", true}, {"waitedMs", el()}}; } else if (!gone.empty()) return {{"gone", true}, {"waitedMs", el()}}; if (g_cancel) fail("Annulé.", "cancelled"); if (nowMs() > end) fail("Délai dépassé en attendant : " + (q.name.empty() ? str(a, "window") : q.name), "timeout"); ms(pause); pause = std::min(200, pause * 2); }
 }
 static json opRead(const json& a) {
-  size_t max = (size_t)std::min(200000.0, num(a, "max", 20000)); Str s, title; if (has(a, "ref") || has(a, "name")) { El e = resolve(a, false); if (e.pwd) fail("Champ mot de passe.", "password"); s = deep(e); if (s.empty()) s = e.name; } else { Win w = must(a); title = w.title; Str last, doc; for (auto& e : collect(w)) { if (e.pwd) continue; if (e.role == "AXTextArea" && e.value.size() > doc.size()) doc = e.value; if (!e.name.empty() && e.name != last && (act(e) || roleName(e) == "text")) { s += e.name + (e.value.empty() || e.value == e.name ? "" : " : " + e.value) + "\n"; last = e.name; } else if (e.name.empty() && !e.value.empty() && edit(e)) s += e.value + "\n"; } if (doc.size() > 200) s = doc; }
+  size_t max = (size_t)std::min(200000.0, num(a, "max", 20000)); Str s, title; if (has(a, "ref") || has(a, "name")) { El e = resolve(a, false); if (e.pwd) fail("Champ mot de passe.", "password"); if (edit(e)) { s = content(e); return {{"text", clip(s, max)}, {"empty", s.empty()}, {"focused", focused(e)}}; } s = u8(attr(e.el, "AXValue")); if (s.empty()) s = content(e); if (s.empty()) s = e.name; } else { Win w = must(a); title = w.title; Str last, doc; for (auto& e : collect(w)) { if (e.pwd) continue; if (e.role == "AXTextArea" && e.value.size() > doc.size()) doc = e.value; if (!e.name.empty() && e.name != last && (act(e) || roleName(e) == "text")) { s += e.name + (e.value.empty() || e.value == e.name ? "" : " : " + e.value) + "\n"; last = e.name; } else if (e.name.empty() && !e.value.empty() && edit(e)) s += e.value + "\n"; } if (doc.size() > 200) s = doc; }
   return {{"text", clip(s, max)}, {"truncated", s.size() > max}, {"title", clip(title, 160)}};
 }
 static json opWindow(const json& a) {
@@ -275,36 +410,39 @@ static json opWindow(const json& a) {
 }
 static json opRect(const json& a) { Win w = must(a); CGPoint p{0, 0}; CGSize s{0, 0}; CF<CFTypeRef> P = attr(w.el, "AXPosition"), S = attr(w.el, "AXSize"); if (P) AXValueGetValue((AXValueRef)(CFTypeRef)P, kAXValueTypeCGPoint, &p); if (S) AXValueGetValue((AXValueRef)(CFTypeRef)S, kAXValueTypeCGSize, &s); return {{"window", w.id}, {"title", w.title}, {"x", p.x}, {"y", p.y}, {"width", s.width}, {"height", s.height}, {"minimized", w.min}}; }
 static json opClickAt(const json& a) { Win w = must(a); Guard g; CGPoint p = CGPointMake(num(a, "x", 0), num(a, "y", 0)); clickPid(w.pid, w.id, p, str(a, "button") == "right", flag(a, "double") ? 2 : 1); ms(20); g.check(w.pid); json o = {{"how", "event"}, {"element", {{"x", (int)p.x}, {"y", (int)p.y}, {"role", "point"}, {"name", clip(w.title, 80)}}}}; g.put(o); return o; }
-// Presse-papiers : on garde le tien, on colle, on le remet
+// Joindre un fichier : collé à la fin du champ, puis retrouvé à l'écran avant de répondre
 static json opPaste(const json& a) {
-  El e = resolve(a, true); if (e.pwd) fail("Champ mot de passe.", "password"); id pb = msg(cls("NSPasteboard"), "generalPasteboard"), arr = msg(cls("NSMutableArray"), "array"), keep = msg(cls("NSMutableArray"), "array"); id items = msg(pb, "pasteboardItems");
-  for (unsigned long i = 0, n = items ? msg<unsigned long>(items, "count") : 0; i < n; i++) { id it = msg(items, "objectAtIndex:", i), cp = msg(msg(msg(cls("NSPasteboardItem"), "alloc"), "init"), "autorelease"), ty = msg(it, "types"); for (unsigned long j = 0, m = msg<unsigned long>(ty, "count"); j < m; j++) { id t = msg(ty, "objectAtIndex:", j), d = msg(it, "dataForType:", t); if (d) msg<BOOL>(cp, "setData:forType:", d, t); } msg<void>(keep, "addObject:", cp); }
-  Str text = str(a, "text"); std::vector<Str> fs; if (has(a, "files")) for (auto& f : a["files"]) fs.push_back(f.get<Str>()); for (auto& f : fs) { struct stat st; if (stat(f.c_str(), &st)) fail("Fichier introuvable : " + f, "bad_args"); msg<void>(arr, "addObject:", msg(cls("NSURL"), "fileURLWithPath:", (id)(CFStringRef)cs(f))); } if (fs.empty()) { if (text.empty()) fail("Rien à coller.", "bad_args"); msg<void>(arr, "addObject:", (id)(CFStringRef)cs(text)); }
-  Win w; { std::lock_guard<std::mutex> l(g_winM); w = g_wins[e.win]; } auto names = [&] { std::multiset<Str> m; for (auto& x : collect(w)) if (!x.name.empty()) m.insert(x.name); return m; }; auto b0 = names(); Guard g; std::lock_guard<std::mutex> l(g_kbM);
-  msg<long>(pb, "clearContents"); msg<BOOL>(pb, "writeObjects:", arr); setAttr(e.el, "AXFocused", kCFBooleanTrue); ms(50); Key k; k.vk = 9; k.f = kCGEventFlagMaskCommand; press(e.pid, k); bool ok = false; if (fs.empty()) ok = check(e, text, 2500) == 1; else for (double end = nowMs() + 4000; !ok && nowMs() < end;) { ms(120); auto n = names(); Str stem = norm(fs[0].substr(fs[0].find_last_of('/') + 1)); for (auto& x : n) if (norm(x).find(stem) != Str::npos && n.count(x) > b0.count(x)) ok = true; if (n.size() > b0.size() + 1) ok = true; }
-  msg<long>(pb, "clearContents"); if (msg<unsigned long>(keep, "count")) msg<BOOL>(pb, "writeObjects:", keep); g.check(e.pid); json o = {{"how", "ghost"}, {"attached", ok}, {"element", elJson(e)}}; if (!ok) o["note"] = "Collé, mais rien de nouveau n'est visible : vérifie avec ui_snapshot avant d'envoyer."; g.put(o); return o;
+  std::lock_guard<std::mutex> one(g_writeM); El e = resolve(a, true); if (e.pwd) fail("Champ mot de passe.", "password"); std::vector<Str> fs; if (has(a, "files")) for (auto& f : a["files"]) fs.push_back(f.get<Str>()); if (fs.empty()) fail("Rien à coller.", "bad_args");
+  id arr = msg(cls("NSMutableArray"), "array"); for (auto& f : fs) { struct stat st; if (stat(f.c_str(), &st)) fail("Fichier introuvable : " + f, "bad_args"); msg<void>(arr, "addObject:", msg(cls("NSURL"), "fileURLWithPath:", (id)(CFStringRef)cs(f))); }
+  Win w; { std::lock_guard<std::mutex> l(g_winM); w = g_wins[e.win]; } auto shot = [&] { std::map<Str, int> m; for (auto& x : collect(w)) if (!x.name.empty()) m[x.name + "|" + x.role]++; return m; }; auto b0 = shot(); Str stem = norm(fs[0].substr(fs[0].find_last_of('/') + 1)); Guard g; json o, fl; const char* how = "ghost"; bool ok = false;
+  // Neuf et proche du champ, ou portant le nom du fichier : un message reçu au même moment ne compte pas
+  auto seen = [&](int t) { for (double end = nowMs() + t; nowMs() < end; ms(120)) { std::map<Str, int> n; for (auto& x : collect(w)) { if (x.name.empty() && x.role != "AXImage") continue; Str k = x.name + "|" + x.role; auto i = b0.find(k); if (++n[k] <= (i == b0.end() ? 0 : i->second)) continue; double cx = x.x + x.w / 2, cy = x.y + x.h / 2; if ((!stem.empty() && norm(x.name).find(stem) != Str::npos) || (cx > e.x - 60 && cx < e.x + e.w + 60 && cy > e.y - 200 && cy < e.y + e.h + 120)) return true; } } return false; };
+  auto work = [&](pid_t to) { takeFocus(e); if (!range(e, length16(u8(attr(e.el, "AXValue"))), 0)) press(to, shortcut("cmd+down")); press(to, shortcut("cmd+v")); };
+  { Clip c; c.put(arr); if (!flag(a, "flash")) { Active on(e.pid, e.win); work(e.pid); ok = seen(6000); }
+    if (!ok && flag(a, "allowFlash", true)) { fl = flash(e.pid, w.el, [&] { work(0); ms(350); }); how = "flash"; ok = seen(6000); } }
+  g.check(e.pid); setField(e.win, &e); o = {{"how", how}, {"attached", ok}, {"element", elJson(e)}}; if (!fl.is_null()) o["flash"] = fl; if (!ok) o["note"] = "Collé, mais rien de nouveau n'est visible près du champ : vérifie avec screenshot avant d'envoyer."; g.put(o); return o;
 }
 static json opMouse(const json& a) { CGPoint p; { CF<CGEventRef> e = CGEventCreate(nullptr); p = CGEventGetLocation(e); } if (has(a, "x")) { p = CGPointMake(num(a, "x", 0), num(a, "y", 0)); CGWarpMouseCursorPosition(p); } if (str(a, "action") == "click") { bool r = str(a, "button") == "right"; for (int d = 0; d < 2; d++) { CF<CGEventRef> e = CGEventCreateMouseEvent(nullptr, r ? (d ? kCGEventRightMouseUp : kCGEventRightMouseDown) : (d ? kCGEventLeftMouseUp : kCGEventLeftMouseDown), p, r ? kCGMouseButtonRight : kCGMouseButtonLeft); CGEventPost(kCGHIDEventTap, e); ms(20); } } return {{"x", (int)p.x}, {"y", (int)p.y}, {"physical", true}}; }
 
 static json dispatch(const json& q) {
   Str op = q.value("op", "");
-  if (op == "ping") return {{"engine", "3.1.0"}, {"trusted", (bool)AXIsProcessTrusted()}, {"screen", (bool)CGPreflightScreenCaptureAccess()}};
+  if (op == "ping") return {{"engine", "4.0.0"}, {"trusted", (bool)AXIsProcessTrusted()}, {"screen", (bool)CGPreflightScreenCaptureAccess()}};
   if (op == "ask") { const void* k[] = {kAXTrustedCheckOptionPrompt}; const void* v[] = {kCFBooleanTrue}; CF<CFDictionaryRef> d = CFDictionaryCreate(nullptr, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks); bool t = AXIsProcessTrustedWithOptions(d); if (flag(q, "screen")) CGRequestScreenCaptureAccess(); return {{"trusted", t}}; }
   if (op == "windows") { needAx(); json l = json::array(); for (auto& w : wins()) l.push_back(winJson(w)); return {{"windows", l}}; }
   if (op == "front") { return {{"pid", frontPid()}}; }
-  if (op == "snapshot") return opSnapshot(q); if (op == "click") return opClick(q); if (op == "set") return opSet(q); if (op == "key") return opKey(q); if (op == "scroll") return opScroll(q); if (op == "wait") return opWait(q); if (op == "read") return opRead(q); if (op == "window") return opWindow(q); if (op == "rect") return opRect(q); if (op == "clickAt") return opClickAt(q); if (op == "paste") return opPaste(q); if (op == "mouse" || op == "cursor") return opMouse(op == "cursor" ? json::object() : q);
-  if (op == "type") { Pool p; typeTo(frontPid(), str(q, "text")); return {{"physical", true}}; }
+  if (op == "snapshot") return opSnapshot(q); if (op == "items") return opItems(q); if (op == "click") return opClick(q); if (op == "set") return opSet(q); if (op == "key") return opKey(q); if (op == "scroll") return opScroll(q); if (op == "wait") return opWait(q); if (op == "read") return opRead(q); if (op == "window") return opWindow(q); if (op == "rect") return opRect(q); if (op == "clickAt") return opClickAt(q); if (op == "paste") return opPaste(q); if (op == "mouse" || op == "cursor") return opMouse(op == "cursor" ? json::object() : q);
+  if (op == "type") return opType(q);
   fail("Opération inconnue : " + op, "bad_args");
 }
 int main(int argc, char** argv) {
   for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--own")) g_own.insert(atoi(argv[i + 1])); g_own.insert(getpid());
   dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_NOW);
-  { Pool p; frontPid(); } emit({{"event", "ready"}, {"uia", true}, {"trusted", (bool)AXIsProcessTrusted()}});
+  { Pool p; frontPid(); readLayout(); sky(); } emit({{"event", "ready"}, {"uia", true}, {"trusted", (bool)AXIsProcessTrusted()}});
   std::thread([] {
     Str buf; char ch[65536]; ssize_t n;
     while ((n = read(0, ch, sizeof ch)) > 0) { buf.append(ch, (size_t)n); size_t i; while ((i = buf.find('\n')) != Str::npos) { Str ln = buf.substr(0, i); buf.erase(0, i + 1); if (ln.size() < 2) continue; json q; try { q = json::parse(ln); } catch (...) { continue; } Str op = q.value("op", ""); if (op == "cancel") { g_cancel = true; continue; } if (op == "resume") { g_cancel = false; continue; }
       std::thread([q] { Pool pool; double t0 = nowMs(); json o; try { o = dispatch(q); o["ok"] = true; } catch (Fail& f) { o = {{"ok", false}, {"error", f.msg}, {"code", f.code}}; } catch (std::exception& e) { o = {{"ok", false}, {"error", e.what()}, {"code", "error"}}; } o["id"] = q.contains("id") ? q["id"] : json(nullptr); o["ms"] = std::round((nowMs() - t0) * 10) / 10; emit(o); }).detach(); } }
     _exit(0);
   }).detach();
-  CFRunLoopRun(); for (;;) sleep(60);                                   // NSWorkspace ne se met à jour que si la boucle principale tourne
+  for (;;) { readLayout(); if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 3.0, false) == 1) ms(300); }   // NSWorkspace ne se met à jour que si la boucle principale tourne ; la disposition du clavier peut changer en route
 }

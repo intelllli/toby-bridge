@@ -1,4 +1,4 @@
-// Toby Bridge 3 — Windows et macOS, zone de notification, sans droits administrateur.
+// Toby Bridge 4 — Windows et macOS, zone de notification, sans droits administrateur.
 const { app, Tray, BrowserWindow, ipcMain, safeStorage, nativeImage, clipboard, screen, globalShortcut, shell: osShell, net, Menu, systemPreferences } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,19 +10,20 @@ const { Relay } = require('./agent/relay');
 const cloud = require('./agent/cloudflare');
 const { startServer } = require('./agent/server');
 const { runSelfTest } = require('./agent/selftest');
+const muse = require('./agent/muse');
+const { migrate } = require('./agent/settings');
 
 const UI = path.join(__dirname, 'ui'), PRE = path.join(__dirname, 'preload.js');
 const HOTKEY = 'Control+Alt+Space';
 const MAC = process.platform === 'darwin';
 const EXE = MAC ? 'toby-engine-mac' : 'toby-engine.exe';
 const ENGINE = app.isPackaged ? path.join(process.resourcesPath, EXE) : path.join(__dirname, '../resources', EXE);
-const S = { tray: null, main: null, menu: null, overlays: new Map(), relay: null, server: null, relayState: 'offline', relayInfo: '', engine: 'démarrage', log: [], hotkey: false, quitting: false };
+const S = { tray: null, main: null, menu: null, overlays: new Map(), update: false, relayOld: false, relay: null, server: null, relayState: 'offline', relayInfo: '', engine: 'démarrage', log: [], hotkey: false, quitting: false };
 let settings, engine, sh, agent, browser;
 
 // ---------- réglages (même fichier et même jeton que la v2) ----------
 const file = () => path.join(app.getPath('userData'), 'settings.json');
-const DEFAULTS = { relayUrl: '', muse: 0, autostart: true, startMinimized: true, tokenEncrypted: '', mode: 'complet', askRisky: true, flash: true, overlay: true, web: false, seen: '' };
-function load() { try { const s = JSON.parse(fs.readFileSync(file(), 'utf8')); return { ...DEFAULTS, ...s }; } catch { return { ...DEFAULTS }; } }
+function load() { let s = {}; try { s = JSON.parse(fs.readFileSync(file(), 'utf8')); } catch {} return migrate(s); }
 function save() { fs.mkdirSync(path.dirname(file()), { recursive: true }); const t = file() + '.tmp'; fs.writeFileSync(t, JSON.stringify(settings, null, 2)); fs.renameSync(t, file()); }
 let sessionToken = '';
 function token() {
@@ -40,7 +41,7 @@ function autostart() { if (app.isPackaged) try { app.setLoginItemSettings({ open
 // ---------- état partagé avec l'interface ----------
 const wins = () => BrowserWindow.getAllWindows();
 const cast = (ch, d) => { for (const w of [S.main, S.menu, S.wizard]) if (w && !w.isDestroyed()) w.webContents.send(ch, d); };
-const pub = () => ({ version: VERSION, relayUrl: settings.relayUrl, autostart: settings.autostart, startMinimized: settings.startMinimized, mode: settings.mode, askRisky: settings.askRisky, flash: settings.flash, overlay: settings.overlay, web: settings.web, relay: S.relayState, relayInfo: S.relayInfo, engine: S.engine, paused: agent?.paused || false, calls: agent?.stats.calls || 0, lastMs: agent?.stats.lastMs ?? null, front: agent?.stats.front || 0, ghost: agent?.stats.ghost || 0, muse: settings.muse, mac: MAC, trusted: !MAC || systemPreferences.isTrustedAccessibilityClient(false), screen: !MAC || systemPreferences.getMediaAccessStatus('screen') === 'granted', hotkey: S.hotkey });
+const pub = () => ({ version: VERSION, relayUrl: settings.relayUrl, autostart: settings.autostart, startMinimized: settings.startMinimized, mode: settings.mode, modeLabel: muse.MODES[settings.mode], update: S.update, relayOld: S.relayOld, asks: agent?.asks.m.size || 0, flash: settings.flash, overlay: settings.overlay, web: settings.web, relay: S.relayState, relayInfo: S.relayInfo, engine: S.engine, paused: agent?.paused || false, calls: agent?.stats.calls || 0, lastMs: agent?.stats.lastMs ?? null, front: agent?.stats.front || 0, ghost: agent?.stats.ghost || 0, muse: settings.muse, mac: MAC, trusted: !MAC || systemPreferences.isTrustedAccessibilityClient(false), screen: !MAC || systemPreferences.getMediaAccessStatus('screen') === 'granted', hotkey: S.hotkey });
 function refresh() {
   cast('state', pub());
   if (!S.tray) return;
@@ -61,14 +62,9 @@ function openMain() {
 function openWizard() {
   if (S.wizard && !S.wizard.isDestroyed()) { S.wizard.show(); S.wizard.focus(); return; }
   S.wizard = lock(new BrowserWindow(base({ width: 600, height: 430, title: 'Assistant Toby Bridge' }))); S.wizard.loadFile(path.join(UI, 'wizard.html'));
-  S.wizard.once('ready-to-show', () => { S.wizard.show(); S.wizard.focus(); }); S.wizard.on('closed', () => (S.wizard = null));
+  S.wizard.once('ready-to-show', () => { S.wizard.show(); S.wizard.focus(); }); S.wizard.on('closed', () => { S.wizard = null; S.update = false; });
 }
-const museText = () => `Crée un connecteur personnalisé nommé « Toby Bridge » pour agir sur mon ordinateur.
-- Serveur MCP : ${settings.relayUrl}/mcp
-- Transport : Streamable HTTP
-- Authentification : en-tête Authorization: Bearer <jeton>. Demande-moi le jeton dans ta fenêtre sécurisée, jamais dans la discussion.
-Enregistre ce connecteur pour toutes nos discussions, puis appelle l'outil health et dis-moi si mon ordinateur répond.
-Ensuite, pour mes apps, utilise de préférence l'outil do : toutes les étapes en un seul appel.`;
+const museText = () => muse.prompt({ url: settings.relayUrl, version: VERSION, mode: settings.mode });
 function openMenu() {
   if (S.menu && !S.menu.isDestroyed()) return S.menu.close();
   const W = 232, H = settings.web ? 236 : 202, p = screen.getCursorScreenPoint(), a = screen.getDisplayNearestPoint(p).workArea;
@@ -76,20 +72,6 @@ function openMenu() {
   S.menu.loadFile(path.join(UI, 'menu.html')); S.menu.once('ready-to-show', () => { S.menu.show(); S.menu.focus(); });
   S.menu.on('blur', () => S.menu && !S.menu.isDestroyed() && S.menu.close()); S.menu.on('closed', () => (S.menu = null));
 }
-// Boîte de confirmation : le refus est le choix par défaut, et l'absence de réponse vaut refus
-const asks = new Map(); let askChain = Promise.resolve();
-function confirm(info) {
-  const one = () => new Promise((resolve) => {
-    const w = lock(new BrowserWindow(base({ width: 440, height: 262, title: 'Toby Bridge', alwaysOnTop: true, center: true })));
-    const id = w.webContents.id; let done = false;
-    const end = (v) => { if (done) return; done = true; clearTimeout(t); asks.delete(id); if (!w.isDestroyed()) w.destroy(); resolve(v); };
-    const t = setTimeout(() => end(false), 60000);
-    asks.set(id, { info, end }); w.on('closed', () => end(false)); w.loadFile(path.join(UI, 'confirm.html'));
-    w.once('ready-to-show', () => { w.setAlwaysOnTop(true, 'pop-up-menu'); w.showInactive(); w.flashFrame(true); });   // visible, sans avaler ce que tu es en train de taper
-  });
-  const r = askChain.then(() => (agent.paused ? false : one())); askChain = r.catch(() => {}); return r;
-}
-
 // ---------- curseur de Toby : une fenêtre par écran, affichée seulement pendant l'action ----------
 let hideT, over = [];
 function overlay(d) {
@@ -125,10 +107,12 @@ function connect() {
   const r = (S.relay = new Relay({ url: settings.relayUrl, token: t, agent, version: VERSION, fetchFn: (u, o) => net.fetch(u, { ...o, cache: 'no-store' }) }));
   r.on('contact', () => { if (!settings.muse) { settings.muse = Date.now(); save(); refresh(); } });
   r.on('state', (s, i) => { if (S.relay !== r) return; S.relayState = s; S.relayInfo = i || ''; refresh(); }); if (settings.relayUrl) r.start();
+  // Relais d'une version précédente : il marche toujours, mais supporte moins bien les coupures
+  S.relayOld = false; if (settings.relayUrl) net.fetch(settings.relayUrl + '/', { cache: 'no-store' }).then((x) => x.json()).then((x) => { if (S.relay === r && x.relay === 'toby-bridge') { S.relayOld = !(x.v >= 4); refresh(); } }).catch(() => {});
   S.server = startServer({ token: t, agent, version: VERSION, onError: (e) => console.error('Serveur local :', e.message) });
   refresh();
 }
-function pause(on) { agent.pause(on); if (on) for (const a of [...asks.values()]) a.end(false); refresh(); }
+function pause(on) { agent.pause(on); refresh(); }
 function quit() { S.quitting = true; app.quit(); }
 
 ipcMain.handle('state', pub);
@@ -137,8 +121,8 @@ ipcMain.handle('log:clear', () => { S.log = []; });
 ipcMain.handle('log:open', () => { if (!fs.existsSync(AUDIT)) fs.writeFileSync(AUDIT, ''); return osShell.openPath(AUDIT).then((e) => e && osShell.showItemInFolder(AUDIT)); });
 ipcMain.handle('save', (_e, n) => {
   const old = settings.relayUrl, clean = {};
-  for (const k of ['autostart', 'startMinimized', 'askRisky', 'flash', 'overlay', 'web']) if (typeof n[k] === 'boolean') clean[k] = n[k];
-  if (n.mode === 'complet' || n.mode === 'liste') clean.mode = n.mode;
+  for (const k of ['autostart', 'startMinimized', 'flash', 'overlay', 'web']) if (typeof n[k] === 'boolean') clean[k] = n[k];
+  if (muse.MODES[n.mode]) clean.mode = n.mode;
   if (typeof n.relayUrl === 'string') clean.relayUrl = n.relayUrl.trim().replace(/\/(mcp)?\/*$/, '');
   Object.assign(settings, clean); save(); autostart(); if (!settings.web && browser) { browser.dispose(); browser = null; } if (settings.relayUrl !== old) connect(); else { S.relay?.announce(); refresh(); } return pub();
 });
@@ -159,8 +143,6 @@ ipcMain.handle('relay:create', async (_e, key, account) => {
   } catch (e) { return { ok: false, error: e.message, accounts: e.accounts }; }
 });
 ipcMain.handle('win', (e, c) => { const w = BrowserWindow.fromWebContents(e.sender); if (c === 'close') w.close(); else if (c === 'min') w.minimize(); else if (c === 'max') w.isMaximized() ? w.unmaximize() : w.maximize(); });
-ipcMain.handle('confirm:info', (e) => asks.get(e.sender.id)?.info);
-ipcMain.handle('confirm:reply', (e, v) => asks.get(e.sender.id)?.end(v === true));
 ipcMain.handle('nav', (_e, c, a) => browser?.nav(c, a));
 ipcMain.handle('menu', (_e, c) => { S.menu?.close(); ({ open: openMain, browser: () => web()?.show(), pause: () => pause(!agent.paused), copy: () => clipboard.writeText(token()), restart: () => { engine.stop(); setTimeout(() => { engine.ready = null; engine.start(); connect(); }, 300); }, quit })[c]?.(); });
 
@@ -174,15 +156,16 @@ else {
     engine.on('ready', (e) => { S.engine = e.uia ? 'prêt' : 'limité'; if (agent.paused) engine.signal('cancel'); refresh(); });
     engine.on('down', (w) => { S.engine = 'arrêté (' + w + ')'; refresh(); });
     sh = new Shell();
-    agent = new Agent({ engine, shell: sh, settings: () => settings, hooks: { fetch: (u, o) => net.fetch(u, o), confirm, cursor: (x, y, l) => cursor(x, y, l).catch(() => {}), log, web: (a) => web().run(a) } });
+    agent = new Agent({ engine, shell: sh, settings: () => settings, hooks: { fetch: (u, o) => net.fetch(u, o), cursor: (x, y, l) => cursor(x, y, l).catch(() => {}), log, web: (a) => web().run(a) } });
     S.tray = new Tray(icon('tray')); S.tray.on('click', MAC ? openMenu : openMain); S.tray.on('right-click', openMenu);
     S.hotkey = globalShortcut.register(HOTKEY, () => pause(!agent.paused));
     for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, resetOverlays);
     cleanAutostart(); autostart(); engine.start().catch(() => {}); sh.prewarm(); connect();
     setTimeout(() => settings.overlay && overlay(screen.getPrimaryDisplay()), 1500);        // curseur prêt avant la première action
-    const first = settings.seen !== VERSION; if (first) { settings.seen = VERSION; save(); }
-    if (first || !(process.argv.includes('--hidden') || settings.startMinimized)) openMain();
-    if (!settings.relayUrl) openWizard();
+    // Première ouverture de cette version : l'assistant fait choisir l'accès et recopier les consignes dans Muse
+    const first = settings.seen !== VERSION; S.update = first && !!settings.relayUrl; if (first) { settings.seen = VERSION; save(); }
+    if (!(process.argv.includes('--hidden') || settings.startMinimized)) openMain();
+    if (first || !settings.relayUrl) openWizard();
   });
   app.on('window-all-closed', () => {});
   app.on('before-quit', () => { S.quitting = true; S.relay?.stop(); S.server?.close(); engine?.stop(); sh?.close(); browser?.dispose(); globalShortcut.unregisterAll(); });
