@@ -87,7 +87,7 @@ static CF<CFTypeRef> attr(AXUIElementRef e, const char* k) { CFTypeRef v = nullp
 static bool setAttr(AXUIElementRef e, const char* k, CFTypeRef v) { return AXUIElementSetAttributeValue(e, cs(k), v) == kAXErrorSuccess; }
 typedef AXError (*GetWin)(AXUIElementRef, uint32_t*);
 static uint32_t winId(AXUIElementRef w) { static GetWin f = (GetWin)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow"); uint32_t id = 0; if (f && f(w, &id) == kAXErrorSuccess && id) return id; return (uint32_t)(CFHash(w) & 0x7fffffff) | 0x40000000; }
-struct Win { uint32_t id; CF<AXUIElementRef> el, app; Str title, name, bundle; pid_t pid; bool min, dialog, front; };
+struct Win { uint32_t id; CF<AXUIElementRef> el, app; Str title, name, bundle; pid_t pid; bool min, dialog, front, sys = false; };
 static std::map<uint32_t, Win> g_wins;
 static std::set<pid_t> g_woken;
 static bool chromium(pid_t p, const Str& bundle) {
@@ -99,11 +99,30 @@ static void wake(AXUIElementRef app, pid_t p, const Str& bundle) {     // Electr
   { std::lock_guard<std::mutex> l(g_winM); if (!g_woken.insert(p).second) return; }
   bool a = setAttr(app, "AXManualAccessibility", kCFBooleanTrue), b = !a && chromium(p, bundle) && setAttr(app, "AXEnhancedUserInterface", kCFBooleanTrue); trace(Str("réveil : manuel=") + (a ? "1" : "0") + " étendu=" + (b ? "1" : "0"));
 }
+// Demandes de macOS lui-même (autorisations, trousseau, Gatekeeper) : Toby les lit pour prévenir la personne, il n'y répond jamais à sa place
+static void prompts(std::vector<Win>& v) {
+  static const std::set<Str> own = {"com.apple.usernotificationcenter", "com.apple.securityagent", "com.apple.coreservices.uiagent", "com.apple.accessibility.universalaccessauthwarn", "com.apple.universalaccessauthwarn"};
+  id l = msg(workspace(), "runningApplications"); unsigned long n = msg<unsigned long>(l, "count");
+  for (unsigned long i = 0; i < n; i++) {
+    id a = msg(l, "objectAtIndex:", i); Str b = u8((CFTypeRef)msg(a, "bundleIdentifier")); if (!own.count(norm(b))) continue; pid_t p = msg<pid_t>(a, "processIdentifier"); CF<AXUIElementRef> ax = AXUIElementCreateApplication(p); AXUIElementSetMessagingTimeout(ax, 0.4f);
+    CF<CFTypeRef> w = attr(ax, "AXWindows"); if (!w || CFGetTypeID(w) != CFArrayGetTypeID()) continue;
+    for (CFIndex k = 0; k < CFArrayGetCount((CFArrayRef)(CFTypeRef)w); k++) {
+      AXUIElementRef e = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)(CFTypeRef)w, k); CFRetain(e); Win x; x.el = CF<AXUIElementRef>(e); x.app = ax; x.pid = p; x.name = u8((CFTypeRef)msg(a, "localizedName")); x.bundle = b; x.id = winId(e); x.min = x.front = false; x.dialog = x.sys = true;
+      CF<CFTypeRef> kids = attr(e, "AXChildren"); if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) for (CFIndex j = 0; j < CFArrayGetCount((CFArrayRef)(CFTypeRef)kids); j++) { AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)(CFTypeRef)kids, j); if (u8(attr(c, "AXRole")) == "AXStaticText") { Str t = u8(attr(c, "AXValue")); if (!t.empty()) x.title += (x.title.empty() ? "" : " ") + t; } }
+      if (x.title.empty()) x.title = u8(attr(e, "AXTitle")); if (!x.title.empty()) v.push_back(x);
+    }
+  }
+}
 static std::vector<Win> wins() {
-  std::vector<Win> v; pid_t f = frontPid();
+  std::vector<Win> v; pid_t f = frontPid(); static std::map<pid_t, double> busy;
   for (auto& a : apps()) {
-    CF<AXUIElementRef> ax = AXUIElementCreateApplication(a.pid); AXUIElementSetMessagingTimeout(ax, 0.6f);
-    CF<CFTypeRef> l = attr(ax, "AXWindows"); if (!l || CFGetTypeID(l) != CFArrayGetTypeID()) continue; CFArrayRef ar = (CFArrayRef)(CFTypeRef)l;
+    bool was; { std::lock_guard<std::mutex> l(g_winM); auto i = busy.find(a.pid); was = i != busy.end() && nowMs() - i->second < 20000; }
+    CF<AXUIElementRef> ax = AXUIElementCreateApplication(a.pid); AXUIElementSetMessagingTimeout(ax, was ? 0.25f : 0.6f);
+    CFTypeRef raw = nullptr; AXError er = AXUIElementCopyAttributeValue(ax, cs("AXWindows"), &raw); CF<CFTypeRef> l(raw);
+    // App qui ne répond pas à temps : ses fenêtres déjà connues restent valables, et elle ne ralentit pas les suivantes
+    if (er == kAXErrorCannotComplete) { std::lock_guard<std::mutex> k(g_winM); busy[a.pid] = nowMs(); for (auto& w : g_wins) if (w.second.pid == a.pid) v.push_back(w.second); continue; }
+    if (was) { AXUIElementSetMessagingTimeout(ax, 0.6f); std::lock_guard<std::mutex> k(g_winM); busy.erase(a.pid); }
+    if (!l || CFGetTypeID(l) != CFArrayGetTypeID()) continue; CFArrayRef ar = (CFArrayRef)(CFTypeRef)l;
     CF<CFTypeRef> main = attr(ax, "AXMainWindow"), foc = attr(ax, "AXFocusedWindow"); std::vector<AXUIElementRef> all; for (CFIndex i = 0; i < CFArrayGetCount(ar); i++) all.push_back((AXUIElementRef)CFArrayGetValueAtIndex(ar, i));
     for (CFTypeRef x : {(CFTypeRef)main, (CFTypeRef)foc}) if (x && std::none_of(all.begin(), all.end(), [&](AXUIElementRef y) { return CFEqual(x, y); })) all.push_back((AXUIElementRef)x);   // plein écran ou autre bureau
     for (AXUIElementRef w : all) {
@@ -112,9 +131,9 @@ static std::vector<Win> wins() {
       if (x.title.empty() && !x.dialog && sr != "AXStandardWindow") continue; v.push_back(x);
     }
   }
-  std::lock_guard<std::mutex> l(g_winM); g_wins.clear(); for (auto& w : v) g_wins[w.id] = w; return v;
+  prompts(v); std::lock_guard<std::mutex> l(g_winM); g_wins.clear(); for (auto& w : v) g_wins[w.id] = w; return v;
 }
-static json winJson(const Win& w) { json j = {{"id", w.id}, {"title", clip(w.title, 300)}, {"app", w.name}}; if (w.min) j["minimized"] = true; if (w.dialog) j["dialog"] = true; if (w.front) j["foreground"] = true; return j; }
+static json winJson(const Win& w) { json j = {{"id", w.id}, {"title", clip(w.title, 300)}, {"app", w.name}}; if (w.min) j["minimized"] = true; if (w.dialog) j["dialog"] = true; if (w.front) j["foreground"] = true; if (w.sys) j["system"] = true; return j; }
 static bool match(const Str& q, Win& out) {
   Str n = norm(q); static const std::map<Str, Str> alias = {{"teams", "com.microsoft.teams2"}, {"outlook", "com.microsoft.outlook"}, {"vscode", "com.microsoft.vscode"}, {"vs code", "com.microsoft.vscode"}, {"word", "com.microsoft.word"}, {"excel", "com.microsoft.excel"}, {"chrome", "com.google.chrome"}, {"edge", "com.microsoft.edgemac"}, {"explorer", "com.apple.finder"}, {"notes", "com.apple.notes"}, {"notepad", "com.apple.textedit"}};
   auto al = alias.find(n); int bs = 0;
@@ -136,6 +155,7 @@ static bool target(const json& a, Win& w) {
   if (g_own.count(w.pid)) fail("Les fenêtres de Toby Bridge ne sont pas pilotables à distance.", "own_window");
   g_last = w.id; wake(w.app, w.pid, w.bundle); return true;
 }
+static void mine(uint32_t win) { std::lock_guard<std::mutex> l(g_winM); auto i = g_wins.find(win); if (i != g_wins.end() && i->second.sys) fail("C'est une demande de macOS : seule la personne peut y répondre, sur l'écran du Mac.", "system_prompt"); }
 static Win must(const json& a) { Win w; if (!target(a, w)) fail(has(a, "window") ? "Fenêtre introuvable : " + str(a, "window") : "Aucune fenêtre ciblée, précise window.", "no_window"); return w; }
 
 // Si l'app passe devant toute seule, on rend la place à la tienne, sauf si TU viens de cliquer ou de faire Cmd+Tab
@@ -364,7 +384,7 @@ struct Clip {
 static bool perform(AXUIElementRef e, const char* k) { AXError r = AXUIElementPerformAction(e, cs(k)); return r == kAXErrorSuccess || r == kAXErrorCannotComplete; }   // CannotComplete : l'action ouvre une boîte modale
 static bool can(AXUIElementRef e, const char* k) { CFArrayRef a = nullptr; if (AXUIElementCopyActionNames(e, &a) != kAXErrorSuccess || !a) return false; CF<CFArrayRef> h(a); for (CFIndex i = 0; i < CFArrayGetCount(a); i++) if (u8(CFArrayGetValueAtIndex(a, i)) == k) return true; return false; }
 static json opClick(const json& a) {
-  El e = resolve(a, false); if (!e.enabled) fail("Élément désactivé : " + e.name, "disabled"); bool right = str(a, "button") == "right", dbl = flag(a, "double"); Guard g; Str how; AXUIElementSetMessagingTimeout(e.el, 1.2f);
+  El e = resolve(a, false); mine(e.win); if (!e.enabled) fail("Élément désactivé : " + e.name, "disabled"); bool right = str(a, "button") == "right", dbl = flag(a, "double"); Guard g; Str how; AXUIElementSetMessagingTimeout(e.el, 1.2f);
   if (right) { if (can(e.el, "AXShowMenu") && perform(e.el, "AXShowMenu")) how = "menu"; }
   else if (dbl) { if (can(e.el, "AXOpen") && perform(e.el, "AXOpen")) how = "open"; }
   else {
@@ -376,7 +396,7 @@ static json opClick(const json& a) {
   ms(20); g.check(e.pid); setField(e.win, nullptr); json o = {{"how", how}, {"element", elJson(e)}}; g.put(o); return o;
 }
 static json opSet(const json& a) {
-  std::lock_guard<std::mutex> one(g_writeM); El e = resolve(a, true); if (e.pwd && !flag(a, "allowPassword")) fail("Champ mot de passe : c'est à toi de le remplir.", "password");
+  std::lock_guard<std::mutex> one(g_writeM); El e = resolve(a, true); mine(e.win); if (e.pwd && !flag(a, "allowPassword")) fail("Champ mot de passe : c'est à toi de le remplir.", "password");
   Str text; for (char c : str(a, "text")) if (c != '\r') text += c; bool append = flag(a, "append"), front = flag(a, "flash"), keys = front || flag(a, "keys"), allow = flag(a, "allowFlash", true), kept = false, blind = false; Guard g; json fl; const char* how = nullptr;
   Str cur = e.pwd ? "" : content(e), got = cur; int st = NON;
   if (!has(a, "append") && !flag(a, "replace") && !cur.empty() && !text.empty() && compare(cur, text) == NON && isDoc(e)) { append = kept = true; text = "\n" + text; }   // document déjà rempli : on ajoute, on n'efface pas
@@ -409,14 +429,14 @@ static json opSet(const json& a) {
 }
 static json place(const Win& w) { El e; e.name = w.title; e.role = "AXWindow"; CGPoint p{0, 0}; CGSize s{0, 0}; CF<CFTypeRef> P = attr(w.el, "AXPosition"), S = attr(w.el, "AXSize"); if (P) AXValueGetValue((AXValueRef)(CFTypeRef)P, kAXValueTypeCGPoint, &p); if (S) AXValueGetValue((AXValueRef)(CFTypeRef)S, kAXValueTypeCGSize, &s); e.x = p.x; e.y = p.y; e.w = s.width; e.h = s.height; return elJson(e); }
 static json opKey(const json& a) {
-  std::lock_guard<std::mutex> one(g_writeM); Key k = parse(has(a, "keys") ? str(a, "keys") : str(a, "key")); El f; bool in = false, aim = true; Win w; if (has(a, "ref") || has(a, "name")) { f = resolve(a, flag(a, "intoField")); in = true; json q = {{"window", std::to_string(f.win)}}; w = must(q); } else { w = must(a); in = lastField(w.id, f, &aim); }
+  std::lock_guard<std::mutex> one(g_writeM); Key k = parse(has(a, "keys") ? str(a, "keys") : str(a, "key")); El f; bool in = false, aim = true; Win w; if (has(a, "ref") || has(a, "name")) { f = resolve(a, flag(a, "intoField")); in = true; json q = {{"window", std::to_string(f.win)}}; w = must(q); } else { w = must(a); in = lastField(w.id, f, &aim); } mine(w.id);
   if (k.vk == 48 || k.vk == 53 || (k.f & kCGEventFlagMaskAlternate)) setField(w.id, nullptr);   // Tab, Échap, Option : la suite ira là où est le curseur
   Guard g; Shown out(w); int n = std::min(50, std::max(1, (int)num(a, "times", 1))); json o; bool front = flag(a, "flash");
   if (front && flag(a, "allowFlash", true)) { o["flash"] = flash(w.pid, w.el, [&] { if (in && aim) takeFocus(f); for (int i = 0; i < n; i++) press(0, k); }); o["how"] = "flash"; }
   else { Active on(w.pid, w.id); if (in && aim && !focused(f)) takeFocus(f); for (int i = 0; i < n; i++) press(w.pid, k); ms(30); o["how"] = "ghost"; }
   g.check(w.pid); o["element"] = in ? elJson(f) : place(w); g.put(o); return o;
 }
-static json opType(const json& a) { std::lock_guard<std::mutex> one(g_writeM); Win w = must(a); Shown out(w); El f; bool in = lastField(w.id, f), came = false; json fl = flash(w.pid, w.el, [&] { if (in && !focused(f)) { takeFocus(f); range(f, length16(u8(attr(f.el, "AXValue"))), 0); } Str t = str(a, "text"), b0 = in ? bare(content(f)) : "", tail = bare(t); typeReal(w.pid, t, [&] { return frontPid() == w.pid; }); for (double end = nowMs() + 120 + 8.0 * t.size(), max = nowMs() + 2500; nowMs() < (in && !tail.empty() ? max : end); ms(25)) if (in && !tail.empty() && countOf(bare(content(f)), tail) > countOf(b0, tail)) { came = true; break; } ms(30); }); return {{"physical", true}, {"how", "flash"}, {"verified", came}, {"flash", fl}, {"window", w.id}, {"title", clip(w.title, 80)}}; }
+static json opType(const json& a) { std::lock_guard<std::mutex> one(g_writeM); Win w = must(a); mine(w.id); Shown out(w); El f; bool in = lastField(w.id, f), came = false; json fl = flash(w.pid, w.el, [&] { if (in && !focused(f)) { takeFocus(f); range(f, length16(u8(attr(f.el, "AXValue"))), 0); } Str t = str(a, "text"), b0 = in ? bare(content(f)) : "", tail = bare(t); typeReal(w.pid, t, [&] { return frontPid() == w.pid; }); for (double end = nowMs() + 120 + 8.0 * t.size(), max = nowMs() + 2500; nowMs() < (in && !tail.empty() ? max : end); ms(25)) if (in && !tail.empty() && countOf(bare(content(f)), tail) > countOf(b0, tail)) { came = true; break; } ms(30); }); return {{"physical", true}, {"how", "flash"}, {"verified", came}, {"flash", fl}, {"window", w.id}, {"title", clip(w.title, 80)}}; }
 // Mesure, pour les essais seulement : quel chemin de frappe arrive vraiment
 static json opVariante(const json& a) {
   std::lock_guard<std::mutex> one(g_writeM); Win w = must(a); El f; bool in = lastField(w.id, f); if (!in) { json q = {{"window", std::to_string(w.id)}}; f = resolve(q, true); } Str via = str(a, "via"), t = str(a, "text"); pid_t home = frontPid();
@@ -451,12 +471,12 @@ static json opRead(const json& a) {
   return {{"text", clip(s, max)}, {"truncated", s.size() > max}, {"title", clip(title, 160)}};
 }
 static json opWindow(const json& a) {
-  Win w = must(a); Str k = norm(str(a, "action")); Guard g; if (k == "minimize") setAttr(w.el, "AXMinimized", kCFBooleanTrue); else if (k == "restore" || k == "back") setAttr(w.el, "AXMinimized", kCFBooleanFalse); else if (k == "close") { CF<CFTypeRef> b = attr(w.el, "AXCloseButton"); if (!b || !perform((AXUIElementRef)(CFTypeRef)b, "AXPress")) { Active on(w.pid, w.id); press(w.pid, shortcut("cmd+w")); ms(400); if (attr(w.el, "AXRole")) fail("Fermeture refusée par l'app."); } } else if (k == "front") { perform(w.el, "AXRaise"); return {{"front", Guard::give(w.pid)}}; }
+  Win w = must(a); mine(w.id); Str k = norm(str(a, "action")); Guard g; if (k == "minimize") setAttr(w.el, "AXMinimized", kCFBooleanTrue); else if (k == "restore" || k == "back") setAttr(w.el, "AXMinimized", kCFBooleanFalse); else if (k == "close") { CF<CFTypeRef> b = attr(w.el, "AXCloseButton"); if (!b || !perform((AXUIElementRef)(CFTypeRef)b, "AXPress")) { Active on(w.pid, w.id); press(w.pid, shortcut("cmd+w")); ms(400); if (attr(w.el, "AXRole")) fail("Fermeture refusée par l'app."); } } else if (k == "front") { perform(w.el, "AXRaise"); return {{"front", Guard::give(w.pid)}}; }
   else if (k == "move") { CGPoint p = CGPointMake(num(a, "x", 0), num(a, "y", 0)); CGSize s = CGSizeMake(num(a, "width", 1000), num(a, "height", 700)); CF<AXValueRef> P = AXValueCreate(kAXValueTypeCGPoint, &p), S = AXValueCreate(kAXValueTypeCGSize, &s); setAttr(w.el, "AXPosition", (AXValueRef)P); setAttr(w.el, "AXSize", (AXValueRef)S); } else fail("Action inconnue : minimize, restore, back, close, front, move.", "bad_args");
   ms(60); g.check(w.pid); json o = {{"action", k}}; g.put(o); return o;
 }
 static json opRect(const json& a) { Win w = must(a); CGPoint p{0, 0}; CGSize s{0, 0}; CF<CFTypeRef> P = attr(w.el, "AXPosition"), S = attr(w.el, "AXSize"); if (P) AXValueGetValue((AXValueRef)(CFTypeRef)P, kAXValueTypeCGPoint, &p); if (S) AXValueGetValue((AXValueRef)(CFTypeRef)S, kAXValueTypeCGSize, &s); return {{"window", w.id}, {"title", w.title}, {"x", p.x}, {"y", p.y}, {"width", s.width}, {"height", s.height}, {"minimized", w.min}}; }
-static json opClickAt(const json& a) { Win w = must(a); Guard g; CGPoint p = CGPointMake(num(a, "x", 0), num(a, "y", 0)); clickPid(w.pid, w.id, p, str(a, "button") == "right", flag(a, "double") ? 2 : 1); ms(20); g.check(w.pid); json o = {{"how", "event"}, {"element", {{"x", (int)p.x}, {"y", (int)p.y}, {"role", "point"}, {"name", clip(w.title, 80)}}}}; g.put(o); return o; }
+static json opClickAt(const json& a) { Win w = must(a); mine(w.id); Guard g; CGPoint p = CGPointMake(num(a, "x", 0), num(a, "y", 0)); clickPid(w.pid, w.id, p, str(a, "button") == "right", flag(a, "double") ? 2 : 1); ms(20); g.check(w.pid); json o = {{"how", "event"}, {"element", {{"x", (int)p.x}, {"y", (int)p.y}, {"role", "point"}, {"name", clip(w.title, 80)}}}}; g.put(o); return o; }
 // Joindre un fichier : collé à la fin du champ, puis retrouvé à l'écran avant de répondre
 static json opPaste(const json& a) {
   std::lock_guard<std::mutex> one(g_writeM); El e = resolve(a, true); if (e.pwd) fail("Champ mot de passe.", "password"); std::vector<Str> fs; if (has(a, "files")) for (auto& f : a["files"]) fs.push_back(f.get<Str>()); if (fs.empty()) fail("Rien à coller.", "bad_args");
@@ -475,6 +495,10 @@ static json dispatch(const json& q) {
   Str op = q.value("op", "");
   if (op == "ping") return {{"engine", "4.0.0"}, {"trusted", (bool)AXIsProcessTrusted()}, {"screen", (bool)CGPreflightScreenCaptureAccess()}};
   if (op == "ask") { const void* k[] = {kAXTrustedCheckOptionPrompt}; const void* v[] = {kCFBooleanTrue}; CF<CFDictionaryRef> d = CFDictionaryCreate(nullptr, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks); bool t = AXIsProcessTrustedWithOptions(d); if (flag(q, "screen")) CGRequestScreenCaptureAccess(); return {{"trusted", t}}; }
+  if (op == "windows" && has(q, "only")) {                               // une seule fenêtre, déjà connue : titre à jour, sans interroger les autres apps
+    needAx(); uint32_t id = (uint32_t)num(q, "only", 0); Win w; bool k = false; { std::lock_guard<std::mutex> l(g_winM); auto i = g_wins.find(id); if (i != g_wins.end()) { w = i->second; k = true; } }
+    if (k && attr(w.el, "AXRole")) { w.title = u8(attr(w.el, "AXTitle")); w.min = u8(attr(w.el, "AXMinimized")) == "1"; w.front = frontPid() == w.pid; { std::lock_guard<std::mutex> l(g_winM); g_wins[id] = w; } return {{"windows", json::array({winJson(w)})}}; }
+  }
   if (op == "windows") { needAx(); json l = json::array(); for (auto& w : wins()) l.push_back(winJson(w)); return {{"windows", l}}; }
   if (op == "front") { id a = msg(workspace(), "frontmostApplication"); return {{"pid", a ? msg<pid_t>(a, "processIdentifier") : 0}, {"app", a ? u8((CFTypeRef)msg(a, "localizedName")) : ""}}; }
   if (op == "guard") { pid_t h = (pid_t)num(q, "home", 0); if (h) Guard::watch(h, 0, (int)std::min(10000.0, num(q, "ms", 3000))); return json::object(); }   // après un lancement : ta fenêtre reste devant

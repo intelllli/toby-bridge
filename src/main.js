@@ -150,8 +150,8 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_e, argv) => { if (!argv.includes('--hidden')) openMain(); });
   app.whenReady().then(() => {
-    // Sans menu Édition, macOS n'offre ni copier ni coller dans nos champs
-    Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }]) : null); if (MAC) app.dock?.hide(); settings = load(); app.setAppUserModelId('com.intelli.toby-bridge');
+    // Sans ces menus, macOS n'offre ni copier ni coller dans nos champs, ni Cmd+W pour fermer
+    Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'fileMenu' }, { role: 'editMenu' }]) : null); if (MAC) app.dock?.hide(); settings = load(); app.setAppUserModelId('com.intelli.toby-bridge');
     engine = new (MAC ? require('./agent/engine-mac').MacEngine : Engine)(ENGINE, { ownPids: [process.pid], launcher: app.isPackaged ? null : process.env.TOBY_LAUNCHER });
     engine.on('ready', (e) => { S.engine = e.uia ? 'prêt' : 'limité'; if (agent.paused) engine.signal('cancel'); refresh(); });
     engine.on('down', (w) => { S.engine = 'arrêté (' + w + ')'; refresh(); });

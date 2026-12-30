@@ -27,7 +27,7 @@ footer{padding:4.4mm 14mm 6mm;display:grid;grid-template-columns:1fr 1fr 1fr;gap
 <li>Guide-la dans l'assistant. <b>Ne demande jamais</b> la clé Cloudflare ni le jeton dans la discussion : elle les colle elle-même.</li>
 <li>Quand elle colle le message de Toby, crée le <b>connecteur personnalisé</b> « Toby Bridge » et enregistre ses règles dans ta compétence, pour toutes vos discussions. Fais saisir le jeton dans ta fenêtre sécurisée.</li>
 <li>Appelle <code>health</code>. <code>offline</code> : l'app est fermée ou l'ordinateur dort. <code>paused</code> : la personne a tout arrêté.</li>
-<li>Une action, un seul appel. Message : <code>send_message {"to":"Équipe Lune","message":"J'arrive"}</code><br>App : <code>do {"steps":[{"open":"Notepad"},{"type":"Bonjour Toby"}]}</code>. Web : ton propre navigateur.</li>
+<li>Une action, un seul appel. Message : <code>send_message {"to":"Équipe Lune","message":"J'arrive"}</code><br>Lire : <code>read_messages {"from":"Équipe Lune"}</code>. App : <code>do {"steps":[{"open":"Notepad"},{"type":"Bonjour Toby"}]}</code>. Web : ton propre navigateur.</li>
 <li><b>3 messages maximum par action</b>, rien entre les appels. Si Toby répond <code>ask</code>, affiche sa question dans une carte à boutons, puis appelle <code>answer</code> avec le choix de la personne.</li></ol></section></main>
 <footer><div><h2>Tout arrêter</h2><p><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Espace</kbd></p><p style="margin-top:1mm">Sur Mac : <kbd>Ctrl</kbd> <kbd>Option</kbd> <kbd>Espace</kbd></p></div><div><h2>Garde ton jeton secret</h2><p>Il ouvre ton ordinateur. En cas de doute : onglet Relais, Nouveau jeton.</p></div><div><h2>Ordinateur du travail ?</h2><p>Demande d'abord l'accord de ton service informatique.</p></div></footer>
 </body></html>

@@ -120,6 +120,8 @@ class Agent {
       if (p.deny) r = { ok: false, code: 'denied', error: p.deny };
       else if (p.ask && !approved && !this.asks.allowed(p.why)) r = this.request([p], () => this.act(name, args, depth, true));
       r ??= await this.exec(name, args, epoch, depth);
+      // macOS affiche parfois sa propre demande (accès, trousseau) : on le dit au lieu de laisser croire à une panne
+      if (MAC && r?.ok === false && (INPUT.has(name) || name === 'screenshot') && !['ask', 'denied', 'paused'].includes(r.code)) { const w = (await this.engine.call('windows')).windows?.find((x) => x.system); if (w) { r.code = 'system_prompt'; r.error += ' macOS attend une réponse sur l’écran du Mac : « ' + short(w.title, 220) + ' ». Dis-le à la personne.'; } }
       if (r?.code === 'engine_down' && READS.has(name)) { await sleep(700); r = await this.exec(name, args, epoch, depth); }   // moteur relancé entre-temps : une lecture se retente sans risque
     } catch (e) { r = { ok: false, error: e.code === 'ENOENT' ? 'Introuvable : ' + (e.path || '') : e.message }; }
     const ms = Math.round(performance.now() - t0);

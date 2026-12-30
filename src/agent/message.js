@@ -108,7 +108,7 @@ class Messenger {
       if (!hit && c.many) return ask(c.weak ? 'Je ne trouve pas « ' + to + ' » dans ' + app.label + '. Tu voulais dire :' : 'Plusieurs conversations correspondent à « ' + to + ' ». Laquelle ?', c.many.slice(0, 5));
       if (!hit) return stop('Aucune conversation « ' + to + ' » dans ' + app.label + '.', { code: 'not_found', visible: rows(items).filter((x) => x.sure).slice(0, 12).map((x) => x.title) });
       const k = await this.step('Ouvre « ' + short(hit.title, 40) + ' »', () => this.E('click', { ref: hit.ref })); if (!k.ok) return stop('Je n’arrive pas à ouvrir « ' + hit.title + ' » : ' + k.error);
-      for (let i = 0; i < 30 && !conv && live(); i++) { await sleep(i < 5 ? 80 : 180); const w = (await this.E('windows')).windows?.find((x) => x.id === win.id); if (w) win = { ...win, title: w.title }; conv = titles().find((x) => rank(x, hit.title) >= 95) || (i > 6 && titles().find((x) => rank(x, hit.title) >= 90)) || undefined; if (!conv && (i === 3 || i % 8 === 7)) { await look(); if (openNow(hit.title, 95)) conv = hit.title; } }
+      for (let i = 0; i < 30 && !conv && live(); i++) { await sleep(i < 5 ? 80 : 180); const w = (await this.E('windows', { only: win.id })).windows?.find((x) => x.id === win.id); if (w) win = { ...win, title: w.title }; conv = titles().find((x) => rank(x, hit.title) >= 95) || (i > 6 && titles().find((x) => rank(x, hit.title) >= 90)) || undefined; if (!conv && (i === 3 || i % 8 === 7)) { await look(); if (openNow(hit.title, 95)) conv = hit.title; } }
       if (!conv) return stop('Destinataire non confirmé : la fenêtre affiche « ' + short(win.title, 80) + ' ». Rien n’a été envoyé.', { code: 'unconfirmed' });
       items = [];
     }
@@ -135,7 +135,7 @@ class Messenger {
 
     // 4. envoyer : dernier contrôle juste avant, puis preuve que c'est parti
     if (!live()) return stop('Interrompu avant l’envoi : le message attend dans le champ.', { code: 'paused' });
-    const now = (await this.E('windows')).windows?.find((x) => x.id === win.id)?.title || win.title; if (parts(now).length > 1 && titles().some((x) => rank(x, conv) >= 90) && !parts(now).some((x) => rank(x, conv) >= 90)) return stop('La conversation a changé pendant l’écriture (« ' + short(now, 60) + ' ») : rien n’a été envoyé.', { code: 'unconfirmed' });
+    const now = (await this.E('windows', { only: win.id })).windows?.find((x) => x.id === win.id)?.title || win.title; if (parts(now).length > 1 && titles().some((x) => rank(x, conv) >= 90) && !parts(now).some((x) => rank(x, conv) >= 90)) return stop('La conversation a changé pendant l’écriture (« ' + short(now, 60) + ' ») : rien n’a été envoyé.', { code: 'unconfirmed' });
     const button = () => items.filter((i) => /button/.test(i.role) && SEND.test(norm(i.name))).sort((a, b) => Math.hypot(a.x - f.x - f.w, a.y - f.y) - Math.hypot(b.x - f.x - f.w, b.y - f.y))[0];
     if (files.length || !button()) for (let i = 0; i < 80 && live() && left(12000); i++) { await look(); const b = button(); if (b && !b.disabled && !items.some((x) => x.role === 'progress' && !x.off)) break; if (!b && !files.length && i > 2) break; await sleep(400); }   // un fichier qui monte grise le bouton
     f = composer(items) || f;

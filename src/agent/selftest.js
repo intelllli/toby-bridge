@@ -27,8 +27,9 @@ async function runSelfTest({ engine, exe, shell, agent, browser, onStep = () => 
   return { ok: out.every((s) => s.ok), steps: out };
 }
 // Sur Mac : TextEdit, ouvert en arrière-plan sur un fichier temporaire, sert d'app témoin
-async function mac({ engine, shell, browser, step, out }) {
-  const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), name = 'temoin-toby-' + Date.now() + '.txt', f = path.join(os.tmpdir(), name); fs.writeFileSync(f, 'Bonjour'); let window; const front = () => engine.call('front'), before = await front();
+async function mac({ engine, shell, browser, step: raw, out }) {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), name = 'temoin-toby-' + Date.now() + '.txt', f = path.join(os.tmpdir(), name); fs.writeFileSync(f, 'Bonjour'); let window; const front = () => engine.call('front'), before = await front(); let moved = '';
+  const step = async (n, fn) => { const ok = await raw(n, fn); if (before.pid && !moved) { const f = await front(); if (f.pid !== before.pid) moved = n; } return ok; };
   if (!(await step('Moteur natif', async () => { const r = await engine.call('ping'); return { ...r, note: 'v' + r.engine }; }))) return { ok: false, steps: out };
   if (!(await step('Autorisation Accessibilité', async () => { const r = await engine.call('ping'); return r.trusted ? true : { ok: false, error: 'à accorder dans Réglages Système' }; }))) return { ok: false, steps: out };
   await step('App ouverte derrière', async () => { const r = await engine.call('launch', { app: 'TextEdit', file: f }); window = r.window?.id; return r.window ? true : { ok: false, error: r.error || r.note }; });
@@ -38,7 +39,7 @@ async function mac({ engine, shell, browser, step, out }) {
   await step('Texte remplacé, jamais doublé', async () => { for (const t of ['Un premier texte', 'Le second']) { const r = await engine.call('set', { window, role: 'edit', text: t, replace: true }); if (!r.ok || r.field !== t) return { ok: false, error: r.error || 'lu : ' + r.field }; } return true; });
   await step('Raccourci au clavier', async () => { const r = await engine.call('key', { window, keys: 'cmd+a' }); if (!r.ok) return r; await sleep(150); const w = await engine.call('set', { window, role: 'edit', text: 'Tapé sans passer devant', keys: true, replace: true, allowFlash: false }); return w.ok && w.field === 'Tapé sans passer devant' ? { ok: true, note: w.how } : { ok: false, error: w.error || 'lu : ' + w.field }; });
   await step('Capture fenêtre cachée', async () => { const r = await engine.call('capture', { window }); return { ok: r.ok, note: r.ok ? Math.round(r.base64.length * 0.75 / 1024) + ' Ko' : r.error }; });
-  await step('Ton app reste devant', async () => { const n = await front(); return !before.pid || n.pid === before.pid ? true : { ok: false, error: 'l’app active est passée de ' + (before.app || '?') + ' à ' + (n.app || '?') + ' (normal si tu as cliqué)' }; });
+  await step('Ton app reste devant', async () => { const n = await front(); return !before.pid || n.pid === before.pid || /UserNotificationCenter|SecurityAgent|loginwindow/i.test(before.app) ? true : { ok: false, error: 'l’app active est passée de ' + (before.app || '?') + ' à ' + (n.app || '?') + (moved ? ' pendant « ' + moved + ' »' : '') + ' (normal si tu as cliqué)' }; });
   await step('Terminal', async () => { const r = await shell.run({ command: 'echo "toby é"', cwd: os.homedir() }); return { ok: r.ok && r.stdout.trim() === 'toby é', error: r.stderr || r.error }; });
   if (browser) await step('Navigateur caché', () => browser.run({ op: 'snapshot' }));
   await engine.call('key', { window, keys: 'cmd+s' }); await sleep(300); await engine.call('window', { window, action: 'close' }); fs.rm(f, () => {});

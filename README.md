@@ -12,12 +12,12 @@ Toby relie ton Muse (ou tout agent compatible MCP) à ton ordinateur. Il agit en
 
 ## Version 4
 
-- **Un message, un appel.** `send_message` trouve la conversation (virgules, accents et émojis compris), écrit, joint, envoie et vérifie. Rien ne part si le destinataire ou le texte n'est pas confirmé.
+- **Un message, un appel.** `send_message` trouve la conversation (virgules, accents et émojis compris), écrit, joint, envoie et vérifie. Rien ne part si le destinataire ou le texte n'est pas confirmé. `read_messages` lit une conversation de la même façon.
 - **Plus de texte en double.** Chaque champ est lu, remplacé en une fois, puis relu. Un ordre reçu deux fois n'est exécuté qu'une fois.
 - **Les questions s'affichent dans Muse**, plus jamais sur l'ordinateur.
 - **Muse parle moins** : 3 messages maximum par action. Les consignes se copient dans l'onglet Relais.
 - **Coupures courtes invisibles** avec le nouveau relais.
-- **Mac** : écriture en arrière-plan sans passer devant, clavier AZERTY respecté.
+- **Mac** : écriture en arrière-plan sans passer devant, clavier AZERTY respecté, fenêtre réduite comprise. Essayé sur un Mac à puce M sous macOS 27.
 
 ## Ce que Toby peut faire
 
@@ -52,7 +52,7 @@ L'assistant le crée sur le compte Cloudflare de chacun. La clé demandée ne se
 
 - Apps administrateur sous Windows : hors d'atteinte.
 - Jeux et apps sans accessibilité : captures et clics par coordonnées, moins fiables.
-- Mac : autoriser Accessibilité et Enregistrement de l'écran. Les apps ne sont pas signées par un compte Apple payant, donc macOS redemande ces accords après une mise à jour.
+- Mac : autoriser Accessibilité et Enregistrement de l'écran. Les apps ne sont pas signées par un compte Apple payant, donc macOS redemande ces accords, et parfois l'accès au trousseau, après une mise à jour.
 
 ## Construire et tester
 
