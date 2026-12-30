@@ -37,9 +37,11 @@ class MacEngine extends Engine {
     if (!r.ok) return { ok: false, code: 'launch', error: 'App introuvable ou lancement refusé : ' + app };
     if (home) await super.call('guard', { home, ms: timeout < 5000 ? timeout : 5000 });                        // certaines apps se mettent devant malgré -g : ta fenêtre revient
     const end = Date.now() + timeout;
-    while (Date.now() < end) { const l = await super.call('windows'); if (l.code === 'no_permission') return { ok: true, launched: app, note: l.error }; const w = l.windows?.find((x) => !before.has(x.id)); if (w) return { ok: true, launched: hit?.name || app, window: w, focusKept: true }; await sleep(80); }
+    while (Date.now() < end) { const l = await super.call('windows'); if (l.code === 'no_permission') return { ok: true, launched: app, note: l.error }; const w = l.windows?.find((x) => !before.has(x.id)); if (w) return { ok: true, launched: hit?.name || app, window: w, focusKept: await this.kept(home) }; await sleep(80); }
     return { ok: true, launched: hit?.name || app, note: 'Lancé, mais aucune nouvelle fenêtre détectée.' };
   }
+  // L'app vient de s'ouvrir : le temps que ta fenêtre soit revenue devant
+  async kept(home) { if (!home) return false; for (let i = 0; i < 16; i++) { if ((await super.call('front')).pid === home) return true; await sleep(50); } return false; }
   async capture({ window, monitor, maxWidth = 1280, quality = 70 }) {
     const f = path.join(os.tmpdir(), 'toby-' + process.pid + '-' + Date.now() + '.jpg'); let r = null;
     if (window !== undefined) { r = await super.call('rect', { window }); if (!r.ok) return r; if (r.window & 0x40000000) return { ok: false, error: 'Fenêtre non capturable.' }; }

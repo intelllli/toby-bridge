@@ -82,7 +82,12 @@ static std::vector<App> apps() {
   for (unsigned long i = 0; i < n; i++) { id a = msg(l, "objectAtIndex:", i); long k = msg<long>(a, "activationPolicy"); pid_t p = msg<pid_t>(a, "processIdentifier"); if (g_own.count(p) || (k != 0 && !(k == 1 && seen.count(p)))) continue; v.push_back({p, u8((CFTypeRef)msg(a, "localizedName")), u8((CFTypeRef)msg(a, "bundleIdentifier")), (bool)msg<BOOL>(a, "isActive")}); }
   std::stable_sort(v.begin(), v.end(), [](const App& a, const App& b) { return a.active > b.active; }); return v;
 }
-static pid_t frontPid() { id a = msg(workspace(), "frontmostApplication"); return a ? msg<pid_t>(a, "processIdentifier") : 0; }
+static pid_t frontWs() { id a = msg(workspace(), "frontmostApplication"); return a ? msg<pid_t>(a, "processIdentifier") : 0; }
+// Le serveur de fenêtres répond juste et tout de suite ; NSWorkspace peut avoir un temps de retard
+static pid_t frontPid() {
+  typedef int (*Get)(uint64_t*); typedef int (*Pid)(const uint64_t*, pid_t*); static Get g = (Get)dlsym(RTLD_DEFAULT, "_SLPSGetFrontProcess"); static Pid q = (Pid)dlsym(RTLD_DEFAULT, "GetProcessPID");
+  uint64_t n = 0; pid_t p = 0; if (g && q && !g(&n) && n && !q(&n, &p) && p > 0) return p; return frontWs();
+}
 static CF<CFTypeRef> attr(AXUIElementRef e, const char* k) { CFTypeRef v = nullptr; if (!e || AXUIElementCopyAttributeValue(e, cs(k), &v) != kAXErrorSuccess) return CF<CFTypeRef>(); return CF<CFTypeRef>(v); }
 static bool setAttr(AXUIElementRef e, const char* k, CFTypeRef v) { return AXUIElementSetAttributeValue(e, cs(k), v) == kAXErrorSuccess; }
 typedef AXError (*GetWin)(AXUIElementRef, uint32_t*);
@@ -158,19 +163,39 @@ static bool target(const json& a, Win& w) {
 static void mine(uint32_t win) { std::lock_guard<std::mutex> l(g_winM); auto i = g_wins.find(win); if (i != g_wins.end() && i->second.sys) fail("C'est une demande de macOS : seule la personne peut y répondre, sur l'écran du Mac.", "system_prompt"); }
 static Win must(const json& a) { Win w; if (!target(a, w)) fail(has(a, "window") ? "Fenêtre introuvable : " + str(a, "window") : "Aucune fenêtre ciblée, précise window.", "no_window"); return w; }
 
+// macOS ne donne le clavier qu'à l'app active. On dit à la seule app visée qu'elle l'est, sans la passer devant : ta fenêtre reste
+// au premier plan et garde ton clavier. Même principe que yabai et cua-driver (licence MIT) ; sans ces fonctions, on reste sur l'API publique.
+struct Sky {
+  typedef int (*Psn)(pid_t, uint64_t*); typedef int (*Rec)(const uint64_t*, const uint8_t*); typedef void (*Post)(pid_t, CGEventRef); typedef int (*Front)(const uint64_t*, uint32_t, uint32_t); Psn psn; Rec rec; Post post; Front front; CGEventSourceRef src;
+  Sky() { dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_GLOBAL); psn = (Psn)dlsym(RTLD_DEFAULT, "GetProcessForPID"); rec = (Rec)dlsym(RTLD_DEFAULT, "SLPSPostEventRecordTo"); post = (Post)dlsym(RTLD_DEFAULT, "SLEventPostToPid"); front = (Front)dlsym(RTLD_DEFAULT, "_SLPSSetFrontProcessWithOptions"); if (auto c = (uint32_t(*)(void))dlsym(RTLD_DEFAULT, "CGSMainConnectionID")) c(); src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState); if (src) CGEventSourceSetLocalEventsSuppressionInterval(src, 0); }
+};
+static Sky& sky() { static Sky s; return s; }
+static bool record(pid_t p, uint32_t win, uint8_t kind, uint8_t sub) {
+  uint64_t n = 0; if (!sky().psn || !sky().rec || sky().psn(p, &n)) return false; uint8_t r[0xF8] = {0}; r[4] = 0xF8; r[8] = kind; memcpy(r + 0x3C, &win, 4); if (kind == 0x0D) r[0x8A] = sub; else { r[0x3A] = 0x10; memset(r + 0x20, 0xFF, 16); } return sky().rec(&n, r) == 0;
+}
 // Si l'app passe devant toute seule, on rend la place à la tienne, sauf si TU viens de cliquer ou de faire Cmd+Tab
 static std::atomic<bool> g_flash{false};
 struct Guard {
   pid_t before = frontPid(); bool stolen = false, back = false;
-  static bool give(pid_t p) { CF<AXUIElementRef> a = AXUIElementCreateApplication(p); return setAttr(a, "AXFrontmost", kCFBooleanTrue); }
+  // La fenêtre qui a le clavier dans cette app
+  static uint32_t key(pid_t p) { CF<AXUIElementRef> a = AXUIElementCreateApplication(p); AXUIElementSetMessagingTimeout(a, 0.25f); CF<CFTypeRef> f = attr(a, "AXFocusedWindow"); if (!f) f = attr(a, "AXMainWindow"); uint32_t w = f ? winId((AXUIElementRef)(CFTypeRef)f) : 0; return w & 0x40000000 ? 0 : w; }
+  // Le serveur de fenêtres le fait aussitôt ; sinon on le demande à l'app elle-même, ce qui peut arriver en retard
+  static bool give(pid_t p, uint32_t w = 0, bool ask = false) {
+    uint64_t n = 0; if (!ask && sky().front && sky().psn && !sky().psn(p, &n)) { if (!w) w = key(p); if (!sky().front(&n, w, 0x200)) { if (w) { record(p, w, 1, 0); record(p, w, 2, 0); } return true; } }
+    CF<AXUIElementRef> a = AXUIElementCreateApplication(p); return setAttr(a, "AXFrontmost", kCFBooleanTrue);
+  }
+  // Et on vérifie
+  static bool bring(pid_t p, uint32_t w = 0) { for (int i = 0; i < 6; i++) { double t = nowMs(); bool k = give(p, w, i % 2); for (int j = 0; j < 14; j++) { if (frontPid() == p) { trace("devant : " + std::to_string(p) + (i % 2 ? " (demandé à l'app)" : "") + " en " + std::to_string((int)(nowMs() - t)) + " ms, essai " + std::to_string(i + 1)); return true; } ms(15); } trace("devant : " + std::to_string(p) + " refusé, essai " + std::to_string(i + 1) + (k ? "" : " (appel refusé)") + ", devant " + std::to_string(frontPid()) + "/" + std::to_string(frontWs())); } return false; }
   // t : l'app visée ; 0 : n'importe quelle app qui passerait devant (après un lancement)
   static void watch(pid_t home, pid_t t, int dur) {
-    double t0 = nowMs();
-    std::thread([home, t, t0, dur] { Pool p; double cmd = 0; while (nowMs() - t0 < dur) { ms(40); if (g_flash) continue; pid_t f = frontPid(); bool out = f && f != home && (!t || f == t);
-      if (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskCommand) cmd = nowMs(); if (nowMs() - cmd < 500) { if (out) return; continue; } if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) * 1000 < nowMs() - t0) return;
-      if (out) emit({{"event", "focus"}, {"restored", give(home)}}); } }).detach();
+    double t0 = nowMs(); uint32_t clicks = CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown); trace("garde : " + std::to_string(home) + " reste devant, " + std::to_string(dur) + " ms");
+    std::thread([home, t, t0, dur, clicks] { Pool p; double own = 0; int tries = 0;
+      while (nowMs() - t0 < dur) { ms(tries > 3 ? 250 : 40); if (g_flash) continue; pid_t f = frontPid(); bool out = f && f != home && (!t || f == t);
+        if ((CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskCommand) || CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, 36) || CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, 76)) own = nowMs();   // Cmd+Tab, ou Entrée dans Spotlight
+        if (CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) != clicks) { trace("garde : tu as cliqué"); return; } if (nowMs() - own < 700) { if (out) { trace("garde : tu as changé d'app"); return; } continue; }
+        if (out) { tries++; bool k = bring(home); trace("garde : " + std::to_string(f) + " était devant, place rendue : " + (k ? "oui" : "non")); emit({{"event", "focus"}, {"restored", k}}); } } }).detach();
   }
-  void check(pid_t t) { if (!before || before == t) return; if (frontPid() == t) { stolen = true; back = give(before); } watch(before, t, 2500); }
+  void check(pid_t t) { if (!before || before == t) return; if (frontPid() == t) { stolen = true; back = bring(before); } watch(before, t, 2500); }
   void put(json& o) const { o["focusKept"] = !stolen || back; }
 };
 
@@ -270,16 +295,6 @@ static Key parse(const Str& s) {
   for (auto& x : p) { if (x == "cmd" || x == "command" || x == "win" || x == "ctrl" || x == "control") k.f |= kCGEventFlagMaskCommand; else if (x == "ctl" || x == "maccontrol") k.f |= kCGEventFlagMaskControl; else if (x == "shift" || x == "maj") k.f |= kCGEventFlagMaskShift; else if (x == "alt" || x == "option") k.f |= kCGEventFlagMaskAlternate; else { auto i = m.find(x); if (i != m.end()) k.vk = (CGKeyCode)i->second; else if (x.size() == 1) { bool ok = false; { std::lock_guard<std::mutex> l(g_layM); auto z = g_lay.find((UniChar)(unsigned char)x[0]); if (z != g_lay.end()) { k.vk = z->second.first; if (!(k.f & kCGEventFlagMaskCommand)) k.f |= z->second.second; ok = true; } } if (!ok && c.count(x[0])) k.vk = (CGKeyCode)c.at(x[0]); } } }
   if (k.vk == 0xFFFF) fail("Touche inconnue : " + s, "bad_args"); return k;
 }
-// macOS ne donne le clavier qu'à l'app active. On dit à la seule app visée qu'elle l'est, sans la passer devant : ta fenêtre reste
-// au premier plan et garde ton clavier. Même principe que yabai et cua-driver (licence MIT) ; sans ces fonctions, on reste sur l'API publique.
-struct Sky {
-  typedef int (*Psn)(pid_t, uint64_t*); typedef int (*Rec)(const uint64_t*, const uint8_t*); typedef void (*Post)(pid_t, CGEventRef); Psn psn; Rec rec; Post post; CGEventSourceRef src;
-  Sky() { dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_GLOBAL); psn = (Psn)dlsym(RTLD_DEFAULT, "GetProcessForPID"); rec = (Rec)dlsym(RTLD_DEFAULT, "SLPSPostEventRecordTo"); post = (Post)dlsym(RTLD_DEFAULT, "SLEventPostToPid"); if (auto c = (uint32_t(*)(void))dlsym(RTLD_DEFAULT, "CGSMainConnectionID")) c(); src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState); if (src) CGEventSourceSetLocalEventsSuppressionInterval(src, 0); }
-};
-static Sky& sky() { static Sky s; return s; }
-static bool record(pid_t p, uint32_t win, uint8_t kind, uint8_t sub) {
-  uint64_t n = 0; if (!sky().psn || !sky().rec || sky().psn(p, &n)) return false; uint8_t r[0xF8] = {0}; r[4] = 0xF8; r[8] = kind; memcpy(r + 0x3C, &win, 4); if (kind == 0x0D) r[0x8A] = sub; else { r[0x3A] = 0x10; memset(r + 0x20, 0xFF, 16); } return sky().rec(&n, r) == 0;
-}
 struct Active {
   pid_t p; uint32_t w; bool on = false;
   Active(pid_t p_, uint32_t w_) : p(p_), w(w_) { if ((w & 0x40000000) || frontPid() == p) return; on = record(p, w, 0x0D, 1); trace(Str("active=") + (on ? "1" : "0") + " psn=" + (sky().psn ? "1" : "0") + " rec=" + (sky().rec ? "1" : "0") + " post=" + (sky().post ? "1" : "0")); if (!on) return; ms(35); record(p, w, 1, 0); record(p, w, 2, 0); ms(45); }
@@ -359,12 +374,11 @@ struct Shown {
 // Bascule éclair : l'app passe devant quelques dizaines de ms, quand tu ne tapes pas, puis te rend la place
 static double since(CGEventType t) { return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, t) * 1000; }
 static bool keyReady(pid_t p, AXUIElementRef win) { CF<AXUIElementRef> a = AXUIElementCreateApplication(p); for (int i = 0; i < 40; i++) { CF<CFTypeRef> f = attr(a, "AXFocusedWindow"); if (u8(attr(a, "AXFrontmost")) == "1" && f && (!win || CFEqual(f, win) || i > 20)) return true; ms(15); } return false; }
-static bool handBack(pid_t p) { for (int i = 0; i < 4; i++) { Guard::give(p); for (int j = 0; j < 20; j++) { if (frontPid() == p) return true; ms(15); } } return false; }
 static json flash(pid_t p, AXUIElementRef win, const std::function<void()>& work, pid_t home = 0) {
   double t0 = nowMs(); while (std::min({since(kCGEventKeyDown), since(kCGEventLeftMouseDown), since(kCGEventRightMouseDown)}) < (nowMs() - t0 < 5000 ? 600 : 320)) { if (g_cancel) fail("Annulé.", "cancelled"); if (nowMs() - t0 > 12000) fail("Tu tapes en ce moment : je n'ai pas pris le clavier.", "user_busy"); ms(15); }
-  double waited = nowMs() - t0, t1 = nowMs(); pid_t prev = frontPid(); if (prev == p && home) prev = home; bool there = frontPid() == p; g_flash = true; struct R { ~R() { g_flash = false; } } r_; if (win) perform(win, "AXRaise");
-  if (!there) { for (int k = 0; k < 3 && frontPid() != p; k++) { Guard::give(p); for (int i = 0; i < 60 && frontPid() != p; i++) ms(15); } if (frontPid() != p) { if (prev && prev != p) Guard::watch(prev, p, 3000); fail("macOS a refusé la bascule éclair.", "denied"); } keyReady(p, win); ms(60); }
-  Str err, code; try { work(); } catch (Fail& f) { err = f.msg; code = f.code; } bool back = prev == p || !prev || handBack(prev); trace(Str("rendu=") + (back ? "1" : "0")); if (!err.empty()) fail(err, code);
+  double waited = nowMs() - t0, t1 = nowMs(); pid_t prev = frontPid(); if (prev == p && home) prev = home; bool there = frontPid() == p; uint32_t mine = prev && prev != p ? Guard::key(prev) : 0; g_flash = true; struct R { ~R() { g_flash = false; } } r_; if (win) perform(win, "AXRaise");
+  if (!there) { if (!Guard::bring(p, win ? winId(win) & 0x40000000 ? 0 : winId(win) : 0)) { if (prev && prev != p) Guard::watch(prev, p, 3000); fail("macOS a refusé la bascule éclair.", "denied"); } keyReady(p, win); ms(60); }
+  Str err, code; try { work(); } catch (Fail& f) { err = f.msg; code = f.code; } bool back = prev == p || !prev || Guard::bring(prev, mine); trace(Str("rendu=") + (back ? "1" : "0")); if (!err.empty()) fail(err, code);
   return {{"ms", (int)(nowMs() - t1)}, {"waitedMs", (int)waited}, {"handedBack", back}};
 }
 struct Last { El e; double at; bool used; }; static std::map<uint32_t, Last> g_field; static std::mutex g_fieldM;
@@ -500,7 +514,7 @@ static json dispatch(const json& q) {
     if (k && attr(w.el, "AXRole")) { w.title = u8(attr(w.el, "AXTitle")); w.min = u8(attr(w.el, "AXMinimized")) == "1"; w.front = frontPid() == w.pid; { std::lock_guard<std::mutex> l(g_winM); g_wins[id] = w; } return {{"windows", json::array({winJson(w)})}}; }
   }
   if (op == "windows") { needAx(); json l = json::array(); for (auto& w : wins()) l.push_back(winJson(w)); return {{"windows", l}}; }
-  if (op == "front") { id a = msg(workspace(), "frontmostApplication"); return {{"pid", a ? msg<pid_t>(a, "processIdentifier") : 0}, {"app", a ? u8((CFTypeRef)msg(a, "localizedName")) : ""}}; }
+  if (op == "front") { pid_t p = frontPid(); id a = p ? msg(cls("NSRunningApplication"), "runningApplicationWithProcessIdentifier:", p) : nullptr; json o = {{"pid", p}, {"app", a ? u8((CFTypeRef)msg(a, "localizedName")) : ""}}; if (getenv("TOBY_TRACE")) o["ws"] = frontWs(); return o; }
   if (op == "guard") { pid_t h = (pid_t)num(q, "home", 0); if (h) Guard::watch(h, 0, (int)std::min(10000.0, num(q, "ms", 3000))); return json::object(); }   // après un lancement : ta fenêtre reste devant
   if (op == "snapshot") return opSnapshot(q); if (op == "items") return opItems(q); if (op == "click") return opClick(q); if (op == "set") return opSet(q); if (op == "key") return opKey(q); if (op == "scroll") return opScroll(q); if (op == "wait") return opWait(q); if (op == "read") return opRead(q); if (op == "window") return opWindow(q); if (op == "rect") return opRect(q); if (op == "clickAt") return opClickAt(q); if (op == "paste") return opPaste(q); if (op == "mouse" || op == "cursor") return opMouse(op == "cursor" ? json::object() : q);
   if (op == "type") return opType(q); if (op == "variante" && getenv("TOBY_TRACE")) return opVariante(q);

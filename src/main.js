@@ -77,7 +77,7 @@ let hideT, over = [];
 function overlay(d) {
   let o = S.overlays.get(d.id);
   if (!o || o.w.isDestroyed()) {
-    const w = lock(new BrowserWindow({ ...d.bounds, transparent: true, frame: false, resizable: false, movable: false, focusable: false, skipTaskbar: true, show: false, hasShadow: false, roundedCorners: false, webPreferences: { preload: PRE, contextIsolation: true, sandbox: true, backgroundThrottling: false } }));
+    const w = lock(new BrowserWindow({ ...d.bounds, title: 'Curseur de Toby', transparent: true, frame: false, resizable: false, movable: false, focusable: false, skipTaskbar: true, show: false, hasShadow: false, roundedCorners: false, webPreferences: { preload: PRE, contextIsolation: true, sandbox: true, backgroundThrottling: false } }));
     w.setIgnoreMouseEvents(true); w.setAlwaysOnTop(true, 'screen-saver'); w.loadFile(path.join(UI, 'overlay.html'));
     o = { w, ready: new Promise((r) => w.webContents.once('did-finish-load', r)) }; S.overlays.set(d.id, o);
   }
