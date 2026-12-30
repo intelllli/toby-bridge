@@ -236,7 +236,7 @@ static std::vector<Win> listWins() {
   return v;
 }
 static json winJson(const Win& w) {
-  json j = {{"id", (long long)(intptr_t)w.h}, {"title", clip(u8(w.title), 120)}, {"app", u8(w.proc)}};
+  json j = {{"id", (long long)(intptr_t)w.h}, {"title", clip(u8(w.title), 300)}, {"app", u8(w.proc)}};
   if (w.min) j["minimized"] = true;
   if (w.cloaked) j["otherDesktop"] = true;
   if (w.owned) j["dialog"] = true;
@@ -495,7 +495,7 @@ static int addRef(const El& e) {
   std::lock_guard<std::mutex> l(g_refM);
   int id = g_nextRef++;
   g_refs[id] = e;
-  while (g_refs.size() > 5000) g_refs.erase(g_refs.begin());
+  while (g_refs.size() > 9000) g_refs.erase(g_refs.begin());
   return id;
 }
 static std::string line(const El& e, int ref) {
@@ -956,6 +956,7 @@ static W content(const El& e) {
   if (!v.empty() && !e.name.empty() && norm(v) == norm(e.name)) v.clear();
   return v;
 }
+static bool strict(const W& a, const W& b) { auto k = [](const W& s) { W o; for (wchar_t c : tidy(s)) if (c > L' ') o += c; return o; }; return k(a) == k(b); }
 enum { NON = 0, OUI = 1, DEUX = 2, MELANGE = 3 };
 static size_t countOf(const W& h, const W& n) { size_t c = 0, i = 0; while (!n.empty() && (i = h.find(n, i)) != W::npos) { c++; i += n.size(); } return c; }
 // Tolère ce que les apps corrigent d'elles-mêmes (espaces, accents, ponctuation), jamais un texte en double ni un reste d'ancien texte.
@@ -1034,10 +1035,10 @@ static bool shownAt(HWND top, const El& e, const W& t) {
   return all.find(k) != W::npos || countOf(bare(all), k) > 0;
 }
 // Dernier champ écrit par fenêtre : « Entrée » juste après y revient, même si l'app avait le curseur ailleurs
-static std::map<HWND, std::pair<El, double>> g_field; static std::mutex g_fieldM;
-static void setField(HWND top, const El* e) { std::lock_guard<std::mutex> l(g_fieldM); if (e) g_field[top] = {*e, nowMs()}; else g_field.erase(top); }
-static bool lastField(HWND top, El& e) {
-  std::lock_guard<std::mutex> l(g_fieldM); auto i = g_field.find(top); if (i == g_field.end() || nowMs() - i->second.second > 90000) return false; e = i->second.first;
+struct Last { El e; double at; bool used; }; static std::map<HWND, Last> g_field; static std::mutex g_fieldM;
+static void setField(HWND top, const El* e) { std::lock_guard<std::mutex> l(g_fieldM); if (e) g_field[top] = {*e, nowMs(), false}; else g_field.erase(top); }
+static bool lastField(HWND top, El& e, bool* fresh = nullptr) {
+  std::lock_guard<std::mutex> l(g_fieldM); auto i = g_field.find(top); if (i == g_field.end() || nowMs() - i->second.at > 90000) return false; e = i->second.e; if (fresh) *fresh = !i->second.used; i->second.used = true;
   CONTROLTYPEID t; return e.el ? SUCCEEDED(e.el->get_CurrentControlType(&t)) : IsWindow(e.ctl) != 0;
 }
 static json opSet(const json& a) {
@@ -1053,7 +1054,7 @@ static json opSet(const json& a) {
   trace(std::string("lu : ") + u8(cur) + (rich ? " (riche)" : "")); bool kept = false;
   if (!has(a, "append") && !flag(a, "replace") && e.type == UIA_DocumentControlTypeId && !cur.empty() && !text.empty() && compare(cur, text) == NON) { append = kept = true; text = L"\n" + text; want = cur + text; }
   if (append && e.type == UIA_DocumentControlTypeId) rich = true;                    // Word, Bloc-notes : au bout du texte, sans toucher à la mise en forme
-  if (!append && !text.empty() && compare(cur, want) == OUI && !cur.empty()) { how = "already"; st = OUI; }
+  if (!append && !text.empty() && strict(cur, want)) { how = "already"; st = OUI; }
 
   if (!how && !keys && !rich) {
     Com<IUIAutomationValuePattern> vp; if (e.el) vp = pat<IUIAutomationValuePattern>(e.el, UIA_ValuePatternId, IID_IUIAutomationValuePattern);
@@ -1084,20 +1085,21 @@ static json opSet(const json& a) {
         auto work = [&](Hands& h) {
           bool f = takeFocus(e, h);
           if (put.empty()) { clearField(e, h, top); return; }
-          if (whole) { if (!was.empty() && f) clearField(e, h, top); selectAll(e, h); } else h.key({{VK_CONTROL}, VK_END});
+          if (whole) { if (round && !was.empty() && f) clearField(e, h, top); selectAll(e, h); } else h.key({{VK_CONTROL}, VK_END});
           trace("sélectionné"); tries++; if (y.paste) h.key({{VK_CONTROL}, 'V'}); else h.text(put);
         };
         bool taken = true;
         try {
           if (y.paste && !put.empty() && !board.put(put)) break;         // presse-papiers bloqué par une autre app : on tapera
-          if (y.front) { json f = flash(top, [&] { Hands h{nullptr, top}; work(h); if (y.paste && !put.empty()) taken = board.taken(900); Sleep(20); }); if (fl.is_null()) fl = f; else fl["ms"] = fl["ms"].get<int>() + f["ms"].get<int>(); if (!taken) taken = board.taken(2500); }
+          // En bascule éclair, on ne rend la main qu'une fois le texte arrivé : sinon les dernières lettres se perdent
+          if (y.front) { json f = flash(top, [&] { Hands h{nullptr, top}; work(h); if (y.paste && !put.empty()) taken = board.taken(900); else if (!e.pwd) { W g; settle(e, want, 400, 2500, g); } else Sleep(150 + 6 * (DWORD)put.size()); Sleep(20); }); if (fl.is_null()) fl = f; else fl["ms"] = fl["ms"].get<int>() + f["ms"].get<int>(); if (!taken) taken = board.taken(2500); }
           else { Ghost g(keyHost(e)); if (!g.on) break; Hands h{&g, top}; work(h); if (y.paste && !put.empty()) taken = board.taken(ghostGood(app) ? 6000 : 3000); }
         } catch (Fail& f) { err = f.msg; code = f.code; if (g_cancel) throw; break; }
         fg.check(); if (!taken) dropped = true;
         if (e.pwd) { how = y.how; blind = true; break; }
         trace(std::string(y.how) + " pris=" + (taken ? "1" : "0") + " contenu=" + u8(content(e)));
         if (!taken && content(e) == was) break;                          // l'app n'a rien demandé : la touche n'est pas passée
-        st = settle(e, want, y.paste ? 900 : 1300, y.paste ? 7000 : 6000 + 30 * (int)put.size(), got); trace("relu");
+        st = settle(e, want, y.paste ? 1600 : 1300, y.paste ? 7000 : 6000 + 30 * (int)put.size(), got); trace("relu");
         if (st == OUI) { how = y.how; break; }
         if (got.empty() && was.empty() && taken && !put.empty()) { how = y.how; blind = !shownAt(top, e, put); st = blind ? NON : OUI; break; }   // champ illisible
         if (got == was) break;                                           // aucun effet : méthode suivante
@@ -1125,9 +1127,10 @@ static json opKey(const json& a) {
   W ks = str(a, "keys"); if (ks.empty()) ks = str(a, "key");
   Keys k = parseKeys(ks); int n = std::min(50, std::max(1, (int)num(a, "times", 1)));
   if (std::find(k.mods.begin(), k.mods.end(), VK_LWIN) != k.mods.end()) fail("Les raccourcis Windows agissent sur ton bureau : utilise ui_window ou open_app.", "bad_args");
-  HWND h; El f; bool in = false;
+  HWND h; El f; bool in = false, aim = true;                     // aim : placer d'abord le curseur dans ce champ
   if (has(a, "ref") || has(a, "name")) { f = resolve(a, flag(a, "intoField"), &h); in = true; } else { h = targetWin(a); unminimizeBehind(h); }
-  h = GetAncestor(h, GA_ROOT); if (!in) in = lastField(h, f);
+  h = GetAncestor(h, GA_ROOT); if (!in) in = lastField(h, f, &aim);
+  if (k.vk == VK_TAB || k.vk == VK_ESCAPE || std::find(k.mods.begin(), k.mods.end(), VK_MENU) != k.mods.end()) setField(h, nullptr);   // ces touches déplacent le curseur : la suite ira là où il est
   FocusGuard fg; json o; bool chromium = isChromium(h), front = flag(a, "flash");
   if (k.mods.empty() && !front && !chromium) {
     HWND t = in ? keyHost(f) : focusChild(h); if (t == h) t = focusChild(h);
@@ -1139,12 +1142,12 @@ static json opKey(const json& a) {
     o["how"] = "message";
   } else if (!front && GetForegroundWindow() != h && [&] {
     HWND host = in ? keyHost(f) : chromium ? renderHost(h, nullptr) : nullptr; Ghost g(host ? host : focusChild(h)); if (!g.on) return false; Hands hs{&g, h};
-    if (in && !focused(f)) takeFocus(f, hs);
+    if (in && aim && !focused(f)) takeFocus(f, hs);
     for (int i = 0; i < n; i++) { g.key(k); Sleep(8); } return true; }()) {
     o["how"] = "ghost";
   } else {
     if (!flag(a, "allowFlash", true)) fail("Ce raccourci exige la bascule éclair, désactivée dans les réglages.", "needs_flash");
-    o["flash"] = flash(h, [&] { Hands hs{nullptr, h}; if (in && !focused(f)) takeFocus(f, hs); for (int i = 0; i < n; i++) hs.key(k); Sleep(20); });
+    o["flash"] = flash(h, [&] { Hands hs{nullptr, h}; if (in && aim && !focused(f)) takeFocus(f, hs); for (int i = 0; i < n; i++) hs.key(k); Sleep(20); });
     o["how"] = "flash";
   }
   fg.check(); fg.put(o);
@@ -1217,7 +1220,8 @@ static json opItems(const json& a) {
   json l = json::array(); int lim = std::min(3000, std::max(1, (int)num(a, "limit", 1500)));
   for (auto& e : v) {
     if ((int)l.size() >= lim) break; if (e.name.empty() && e.value.empty() && !(roleAct(e.type) && (e.pVal || e.pInvoke))) continue;
-    json j = {{"ref", "e" + std::to_string(addRef(e))}, {"role", roleName(e.type)}, {"name", clip(u8(e.name.empty() ? e.aid : e.name), 1500)}, {"x", e.r.left}, {"y", e.r.top}, {"w", e.r.right - e.r.left}, {"h", e.r.bottom - e.r.top}};
+    json j = {{"role", roleName(e.type)}, {"name", clip(u8(e.name.empty() ? e.aid : e.name), 1500)}, {"x", e.r.left}, {"y", e.r.top}, {"w", e.r.right - e.r.left}, {"h", e.r.bottom - e.r.top}};
+    if (roleAct(e.type) || e.pInvoke || e.pVal) j["ref"] = "e" + std::to_string(addRef(e));
     if (!e.pwd && !e.value.empty()) j["value"] = clip(u8(e.value), 1500); if (e.off) j["off"] = true; if (!e.enabled) j["disabled"] = true; if (e.focus) j["focus"] = true; if (e.selected) j["selected"] = true;
     l.push_back(std::move(j));
   }
@@ -1446,7 +1450,10 @@ static json opMouse(const json& a) {
 // Vrai clavier, mais jamais « dans ce qui se trouve devant » : la fenêtre visée passe devant, reçoit le texte, puis te rend la place
 static json opType(const json& a) {
   std::lock_guard<std::mutex> one(g_writeM); HWND h = GetAncestor(targetWin(a), GA_ROOT); unminimizeBehind(h); W t = str(a, "text"); El f; bool in = lastField(h, f);
-  json fl = flash(h, [&] { Hands hs{nullptr, h}; if (in && !focused(f)) takeFocus(f, hs); hs.text(t); Sleep(20); });
+  json fl = flash(h, [&] { Hands hs{nullptr, h}; if (in && !focused(f)) { takeFocus(f, hs); hs.key({{VK_CONTROL}, VK_END}); } W b0 = in ? bare(content(f)) : L"", tail = bare(t); hs.text(t);
+    // On ne rend la main qu'une fois le texte arrivé : sinon les dernières lettres se perdent
+    for (double end = nowMs() + 120 + 8.0 * t.size(), max = nowMs() + 2500; nowMs() < (in && !tail.empty() ? max : end); Sleep(25)) if (in && !tail.empty()) { W n = bare(content(f)); if (countOf(n, tail) > countOf(b0, tail)) break; }
+    Sleep(20); });
   return {{"physical", true}, {"how", "flash"}, {"chars", t.size()}, {"flash", fl}, {"window", (long long)(intptr_t)h}, {"title", clip(u8(winText(h)), 80)}};
 }
 

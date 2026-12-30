@@ -14,7 +14,7 @@ function draw(s){st=s;
  const m=document.querySelector(`[name=mode][value=${s.mode}]`);if(m)m.checked=true;
  if(document.activeElement!==$('#url'))$('#url').value=s.relayUrl;
  $('#relmsg').textContent=s.relayInfo||(s.relay==='push'?'Connexion permanente : chaque ordre arrive immédiatement.':s.relay==='poll'?'Ce relais ne sait pas pousser les ordres. Lance l’assistant ci-dessous pour supprimer l’attente.':'Connexion en cours…');
- $('#webrow').hidden=!s.web;total=(s.mac?9:10)+(s.web?1:0);$('#s1').textContent=s.paused?'En pause : aucune action possible':s.relayInfo||'Prêt';$('#s2').textContent=s.modeLabel;$('#modenote').textContent=NOTE[s.mode]+' Pour tout arrêter : '+(s.mac?'Ctrl + Option + Espace.':'Ctrl + Alt + Espace.');$('#wiztxt').textContent=s.relayOld?'Ton relais marche, mais une version plus solide existe. Relance l’assistant pour le mettre à jour.':'Crée ton relais gratuit et connecte ton Muse, étape par étape.';$('#s3').textContent='v'+s.version;
+ $('#webrow').hidden=!s.web;total=11+(s.web?1:0);$('#s1').textContent=s.paused?'En pause : aucune action possible':s.relayInfo||'Prêt';$('#s2').textContent=s.modeLabel;$('#modenote').textContent=NOTE[s.mode]+' Pour tout arrêter : '+(s.mac?'Ctrl + Option + Espace.':'Ctrl + Alt + Espace.');$('#wiztxt').textContent=s.relayOld?'Ton relais marche, mais une version plus solide existe. Relance l’assistant pour le mettre à jour.':'Crée ton relais gratuit et connecte ton Muse, étape par étape.';$('#s3').textContent='v'+s.version;
 }
 const save=(o)=>toby.call('save',o).then(draw);
 for(const i of document.querySelectorAll('[data-k]'))i.onchange=()=>save({[i.dataset.k]:i.checked});
