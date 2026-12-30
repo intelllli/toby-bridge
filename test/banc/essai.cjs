@@ -16,7 +16,7 @@ const copie = (t) => (MAC ? execFileSync('pbcopy', { input: t, env: { ...process
 const colle = () => (MAC ? execFileSync('pbpaste') : execFileSync('powershell', ['-NoProfile', '-Command', 'Get-Clipboard -Raw'])).toString().trim();
 
 let ko = 0, n = 0; const traces = [], court = (d) => (d === undefined ? '' : typeof d === 'string' ? d : JSON.stringify(d).slice(0, 600));
-const ok = (nom, c, d) => { n++; if (!c) ko++; console.log(c ? 'OK ' : 'KO ', nom, court(d)); if (!c) for (const t of traces.slice(-30)) console.log('      ', t); traces.length = 0; return c; };
+const ok = (nom, c, d) => { n++; if (!c) ko++; console.log(c ? 'OK ' : 'KO ', nom, court(d)); if (!c || d?.ms > 2500) for (const t of traces.slice(-30)) console.log('      ', t); traces.length = 0; return c; };
 const partie = async (nom, fn) => { console.log('— ' + nom); try { await fn(); } catch (e) { ok(nom + ' : essai interrompu', false, String(e.stack || e).slice(0, 500)); } };
 
 (async () => {
