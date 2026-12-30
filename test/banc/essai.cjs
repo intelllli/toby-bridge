@@ -38,7 +38,7 @@ const partie = async (nom, fn) => { console.log('— ' + nom); try { await fn();
     await vide(); await Promise.all([set('Un seul exemplaire'), set('Un seul exemplaire')]); ok('deux ordres identiques : un seul texte', (await champ()) === 'Un seul exemplaire', await champ());
     await vide(); r = await set('Émoji 👍🏽 et « guillemets » — œuf'); ok('émojis et caractères spéciaux', (await champ()) === 'Émoji 👍🏽 et « guillemets » — œuf', await dit(r));
     await vide(); await js('window.__b=setInterval(()=>{const t=performance.now();while(performance.now()-t<300);},480)'); r = await set('Pendant que ça rame'); await js('clearInterval(window.__b)'); await sleep(900); ok('app qui rame : texte exact', (await champ()) === 'Pendant que ça rame', await dit(r));
-    copie('ma copie'); await vide(); await set('Texte de Toby'); await sleep(400); ok('ton presse-papiers est intact', colle() === 'ma copie', colle());
+    copie('ma copie'); await vide(); r = await set('Texte de Toby\nsur deux lignes'); await sleep(400); ok('ton presse-papiers est intact après un collage', colle() === 'ma copie' && (await champ()) === 'Texte de Toby\nsur deux lignes', { presse: colle(), ...(await dit(r)) });
   });
   await partie('Touches', async () => {
     await vide(); await set('Envoyé avec Entrée'); let r = await e.call('key', { window: W, keys: 'enter', allowFlash: false }); await sleep(600); let p = await etat(); ok('Entrée : parti une fois', p.sent.length === 1 && p.field === '', { how: r.how, sent: p.sent.length, K: p.K, err: r.error });
@@ -51,14 +51,16 @@ const partie = async (nom, fn) => { console.log('— ' + nom); try { await fn();
     logs.length = 0; r = await send({ to: 'Groupe caché, été, hiver', message: 'Par la recherche' }); ok('hors liste : par la recherche', r.sent && (await etat()).sent[2]?.to === 'Groupe caché, été, hiver', { say: r.say, err: r.error, etapes: etapes() });
     const img = path.join(dir, 'photo essai.png'); fs.copyFileSync(path.join(R, 'src/ui/img/icon-256.png'), img); logs.length = 0; r = await send({ to: 'Zoé Ferrand', message: 'Voilà la photo', path: img }); p = await etat(); ok('avec un fichier', r.sent && p.sent[3]?.to === 'Zoé Ferrand' && p.sent[3].pj?.[0] === 'photo essai.png', { say: r.say, err: r.error, sent: p.sent[3], etapes: etapes() });
   });
+  await partie('Lire', async () => { let r = await agent.call('read_messages', { from: 'Zoé Ferrand', app: APP }); ok('une conversation', r.ok && /Bonjour à tous/.test(r.text) && /Voilà la photo/.test(r.text), r); r = await agent.call('read_messages', { app: APP }); ok('la liste', r.conversations?.some((x) => /bleu, bleü/.test(x)), r); });
   await partie('Fenêtre réduite', async () => {
-    await vide(); await e.call('window', { window: W, action: 'minimize' }); await sleep(900); const r = await set('Écrit fenêtre réduite'); ok('écrire dans une fenêtre réduite', (await champ()) === 'Écrit fenêtre réduite', await dit(r)); await e.call('window', { window: W, action: 'restore' }); await sleep(900); if (MAC) { execFileSync('open', ['-a', 'Finder']); await sleep(700); }
+    await vide(); await e.call('window', { window: W, action: 'minimize' }); await sleep(900); const r = await set('Écrit fenêtre réduite'); ok('écrire dans une fenêtre réduite', (await champ()) === 'Écrit fenêtre réduite', await dit(r)); if (MAC) { await sleep(700); ok('réduite à nouveau', (await e.call('rect', { window: W })).minimized === true, await e.call('rect', { window: W })); } await e.call('window', { window: W, action: 'restore' }); await sleep(900); if (MAC) { execFileSync('open', ['-a', 'Finder']); await sleep(900); }
   });
   ok('ton app est restée devant', (await devant()) === avant, { avant, apres: await devant() });
   await partie('Bascule éclair', async () => {
     await vide(); let r = await set('Passage éclair', { flash: true, allowFlash: true }); await sleep(300); ok('texte exact', (await champ()) === 'Passage éclair', { ...(await dit(r)), flash: r.flash }); ok('ta fenêtre est revenue devant', (await devant()) === avant, { avant, apres: await devant() });
     r = await e.call('type', { window: W, text: ', tapé en vrai' }); await sleep(300); ok('vrai clavier', (await champ()) === 'Passage éclair, tapé en vrai', await dit(r)); ok('ta fenêtre est revenue devant (2)', (await devant()) === avant, { avant, apres: await devant() });
   });
+  if (MAC) await partie('Variantes de frappe (mesure)', async () => { for (const via of ['hid', 'hid-lent', 'session', 'annote', 'touches', 'pid']) { await vide(); const r = await e.call('variante', { window: W, via, text: 'essai 12 é' }); await sleep(500); console.log('   ', via, JSON.stringify(await champ()), r.error || ''); } });
   const c = await e.call('capture', { window: W }); ok('capture de la fenêtre cachée', c.ok && c.base64.length > 3000, c.error); if (c.ok && process.env.CAPTURES) { fs.mkdirSync(process.env.CAPTURES, { recursive: true }); fs.writeFileSync(path.join(process.env.CAPTURES, 'fausse-app.jpg'), Buffer.from(c.base64, 'base64')); }
   console.log(n - ko + '/' + n); app.kill(); e.stop(); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} process.exit(ko ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

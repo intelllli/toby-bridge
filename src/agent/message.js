@@ -40,6 +40,13 @@ function choose(list, want) {
 const composer = (items) => items.filter((i) => edit(i) && !i.disabled && i.w > 60 && !SEARCH.test(norm(i.name)) && !/^filtr/.test(norm(i.name))).map((i) => ({ i, s: (WRITE.test(norm(i.name)) ? 1e6 : 0) + i.y })).sort((a, b) => b.s - a.s)[0]?.i;
 const shown = (items, text, field) => { const b = bare(text), n = (k) => (k ? items.filter((i) => !edit(i) && !(field && inRect(i, field)) && bare(i.name).includes(k)).length : 0); return [n(b.slice(0, 60)), n(b.slice(0, 18))]; };
 
+// La discussion en texte : tout ce qui est écrit au-dessus du champ de message, dans l'ordre de lecture
+function transcript(items, f, count = 40) {
+  const l = items.filter((i) => i.role === 'text' && i.w > 0 && i.h > 0 && i.x >= f.x - 60 && i.x < f.x + f.w + 60 && i.y + i.h <= f.y + 4 && bare(i.name)).sort((a, b) => a.y - b.y || a.x - b.x), out = []; let y = null;
+  for (const i of l) { const t = i.name.trim(); if (y !== null && Math.abs(i.y - y) < 7) { if (!out.at(-1).endsWith(t)) out[out.length - 1] += ' ' + t; } else { out.push(t); y = i.y; } }
+  return out.slice(-Math.min(200, Math.max(1, count)));
+}
+
 class Messenger {
   constructor(agent) { this.a = agent; this.sent = []; this.mine = new Map(); }
   E(op, x, t) { return this.a.engine.call(op, x, t); }
@@ -63,10 +70,10 @@ class Messenger {
   }
   async one(o, epoch) {
     const to = String(o.to || '').trim(), text = String(o.message || '').replace(/\r\n?/g, '\n').trim(), files = o.files || [], key = norm(o.app || 'teams'), app = APPS[key] || { label: o.app, win: new RegExp('^' + key.replace(/[^a-z0-9]+/g, '.*'), 'i') };
-    if (!to || (!text && !files.length)) return { ok: false, code: 'bad_args', error: 'Il faut to, et message ou un fichier.' };
+    if (!o.read && (!to || (!text && !files.length))) return { ok: false, code: 'bad_args', error: 'Il faut to, et message ou un fichier.' };
     const left = (n = 0) => 95000 - (Date.now() - t0) > n, t0 = Date.now(), live = () => epoch === this.a.epoch && !this.a.paused;
     const stop = (error, x = {}) => ({ ok: false, sent: false, to, error, ...x }), print = (conv) => [key, bare(conv), bare(text), text.length, files.join('|')].join('#');
-    const again = (conv) => { const p = print(conv), s = !o.again && this.sent.find((x) => x.p === p && Date.now() - x.t < 600000); return s && { ...s.r, already: true, say: 'Déjà envoyé à ' + s.r.at + ' dans « ' + s.r.conversation + ' », je ne l’ai pas renvoyé.' }; };
+    const again = (conv) => { const p = print(conv), s = !o.read && !o.again && this.sent.find((x) => x.p === p && Date.now() - x.t < 600000); return s && { ...s.r, already: true, say: 'Déjà envoyé à ' + s.r.at + ' dans « ' + s.r.conversation + ' », je ne l’ai pas renvoyé.' }; };
     let dup = again(to); if (dup) return dup;
 
     // 1. l'app, prête à servir
@@ -75,6 +82,8 @@ class Messenger {
     win = await pickWin();
     if (!win) { const r = await this.step('Ouvre ' + app.label, () => this.a.openApp({ app: key })); if (!r.ok) return stop(app.label + ' ne s’ouvre pas : ' + r.error); for (let i = 0; i < 60 && !(win = await pickWin()) && live(); i++) await sleep(250); if (!win) win = r.window; if (!win) return stop(app.label + ' s’est lancé, mais sa fenêtre n’apparaît pas.'); }
     await this.step('Lit ' + app.label, async () => { let r; for (let i = 0; i < 24 && live() && left(60000); i++) { r = await look(); if (r.ok && (composer(items) || rows(items).filter((x) => /item|row/.test(x.role)).length > 2 || items.some((x) => edit(x) && SEARCH.test(norm(x.name))))) return r; if (r.code === 'no_permission' || r.code === 'elevated') return r; await sleep(400); } return r?.ok ? { ok: false, error: app.label + ' ne montre pas encore ses conversations.' } : r; });
+
+    if (o.read && !to) return { ok: true, app: app.label, conversations: rows(items).filter((x) => /item|row|cell/.test(x.role) && !x.off).slice(0, 30).map((x) => (x.name === x.title ? x.title : short(x.name, 200))) };
 
     // 2. la bonne conversation
     // Teams : « Conversation | Nom | Microsoft Teams ». Ailleurs : « Nom (MD) - Espace - Slack ».
@@ -104,6 +113,10 @@ class Messenger {
       items = [];
     }
     dup = again(conv); if (dup) return dup;
+    if (o.read) {                                                          // lecture seule : on attend que la discussion se stabilise
+      let l = [], was = ''; for (let i = 0; i < 14 && live(); i++) { await sleep(i ? 300 : 150); await look(); const f = composer(items); if (!f) continue; l = transcript(items, f, o.count); const k = l.join('\n'); if (l.length > 1 && k === was) break; was = k; }
+      return l.length ? { ok: true, app: app.label, conversation: conv, text: l.join('\n').slice(-12000) } : stop('La discussion « ' + conv + ' » ne montre aucun texte.', { code: 'empty' });
+    }
 
     // 3. écrire, une seule fois, dans un champ propre
     let f; for (let i = 0; i < 20 && !(f = composer(items)) && live(); i++) { if (i) await sleep(250); await look(); } if (!f) return stop('Je ne trouve pas le champ de message.');
@@ -141,4 +154,4 @@ class Messenger {
   }
 }
 const win0y = (items) => Math.min(...items.filter((i) => i.h > 0 && !i.off).map((i) => i.y));
-module.exports = { Messenger, rows, choose, composer, shown };
+module.exports = { Messenger, rows, choose, composer, shown, transcript };

@@ -21,6 +21,7 @@ const T = (name, description, properties = {}, required) => ({ name, description
 
 const TOOLS = [
   T('send_message', 'Envoyer un message Teams (ou Slack, Discord, WhatsApp…) en UN SEUL appel : trouve la personne ou le groupe, vérifie le destinataire, écrit, joint un fichier, envoie et contrôle l’envoi. N’ouvre rien et ne vérifie rien toi-même, avant ou après. Réponds ensuite avec say, et rien d’autre.', { to: { type: ['string', 'array'], description: 'Nom exact de la personne ou du groupe, avec sa ponctuation. Tableau pour plusieurs.' }, message: S('Texte, retours à la ligne compris'), path: { type: ['string', 'array'], description: 'Fichier(s) à joindre' }, url: S('Image, GIF ou fichier https à joindre'), app: S('teams par défaut'), send: B('false : prépare sans envoyer'), again: B('true : renvoyer volontairement un message déjà envoyé') }, ['to']),
+  T('read_messages', 'Lire une conversation Teams (ou Slack, Discord, WhatsApp…) en UN SEUL appel : la trouve, l’ouvre et renvoie ses derniers messages. Sans from : la liste des conversations visibles, avec leur aperçu et les non lues.', { from: S('Nom exact de la personne ou du groupe'), count: N('Lignes de texte, 40 par défaut'), app: S('teams par défaut') }),
   T('do', 'Enchaîner plusieurs étapes dans une app en UN SEUL appel, attentes comprises ; renvoie l’état final. Étapes : {"open":"Notepad"} {"click":"Enregistrer"} {"type":"texte","into":"Objet"} {"key":"ctrl+s"} {"key":"enter","into":"Rechercher"} {"wait":"Terminé"} {"gone":"Chargement"} {"scroll":"down"} {"read":true} {"attach":"C:/…/photo.png"} {"send":{"to":"…","message":"…"}} {"shell":"git status"} {"tool":"nom","args":{}}. "optional":true pour continuer malgré une erreur. Ne commente pas les étapes à la personne.',
     { window: WIN, steps: { type: 'array', items: { type: 'object' } }, then: S('Retour final : snapshot (défaut), screenshot ou none') }, ['steps']),
   T('answer', 'Transmettre la réponse de la personne à une carte (code "ask"). L’action en attente reprend toute seule : ne la relance pas.', { id: S('ask.id'), choice: S('Le bouton choisi, mot pour mot') }, ['id', 'choice']),
@@ -54,7 +55,7 @@ const TOOLS = [
   T('health', 'État de Toby, mode d’accès et règles à suivre.')
 ];
 // Lecture seule : annoncé aux clients MCP, et jamais dédoublonné
-const READS = new Set(['windows', 'ui_snapshot', 'ui_wait', 'ui_read', 'screenshot', 'list_apps', 'list_processes', 'list_dir', 'read_file', 'find_files', 'cursor_pos', 'health']);
+const READS = new Set(['read_messages', 'windows', 'ui_snapshot', 'ui_wait', 'ui_read', 'screenshot', 'list_apps', 'list_processes', 'list_dir', 'read_file', 'find_files', 'cursor_pos', 'health']);
 for (const t of TOOLS) t.annotations = READS.has(t.name) ? { readOnlyHint: true, openWorldHint: false } : { readOnlyHint: false };
 const OLD = { template_teams_message: 'send_message', batch: 'batch' };      // noms des versions précédentes, toujours acceptés
 const NAMES = new Set([...TOOLS.map((t) => t.name), ...Object.keys(OLD)]);
@@ -79,6 +80,7 @@ function summary(t, a) {
     case 'run_command': return short([a.command, ...(a.args || [])].join(' ')); case 'job': return 'Tâche ' + (a.id || 'liste') + (a.action ? ' ' + a.action : '');
     case 'read_file': case 'write_file': case 'list_dir': return short(a.path || '~'); case 'find_files': return 'Cherche ' + q(a.name);
     case 'web': return 'Web ' + a.op + ' ' + short(a.url ? a.url.split(/[?#]/)[0] : a.target || a.keys || '', 60); case 'screenshot': return 'Capture' + (w || ' écran');
+    case 'read_messages': return a.from ? 'Lit la conversation ' + q(a.from) : 'Lit la liste des conversations';
     case 'send_message': return 'Message → ' + short([].concat(a.to || []).join(', '), 60); case 'answer': return 'Réponse : ' + short(a.choice, 40); case 'do': return (a.steps || []).length + ' étapes' + w; case 'batch': return (a.actions || []).length + ' actions';
     case 'attach_file': return 'Joint ' + short([].concat(a.path || a.url || []).map((f) => String(f).split(/[?#]/)[0].split(/[\\/]/).pop()).join(', '), 60) + w; case 'download': return 'Télécharge ' + short(String(a.url).split(/[?#]/)[0], 60);
     case 'mouse_click': return 'Clic ' + a.x + ',' + a.y + w; default: return '';
@@ -95,7 +97,7 @@ class Agent {
   audit(e) { try { try { if (fs.statSync(AUDIT).size > 2e6) fs.renameSync(AUDIT, AUDIT + '.1'); } catch {} fs.appendFile(AUDIT, JSON.stringify({ at: new Date().toISOString(), ...e }) + '\n', () => {}); } catch {} }
   // Deux actions d'interface ne se croisent jamais : la seconde attend la fin de la première
   queue(fn) { const p = this.lane.then(fn, fn); this.lane = p.catch(() => {}); return p; }
-  usesUi(name, a) { return INPUT.has(name) || name === 'answer' || ((name === 'do' || name === 'batch') && (a.window !== undefined || (a.steps || a.actions || []).some((s) => s && s.shell === undefined && !/^(shell|run_command|job|list_dir|read_file|write_file|find_files|download)$/.test(s.tool || s.name || '')))); }
+  usesUi(name, a) { return INPUT.has(name) || name === 'answer' || name === 'read_messages' || ((name === 'do' || name === 'batch') && (a.window !== undefined || (a.steps || a.actions || []).some((s) => s && s.shell === undefined && !/^(shell|run_command|job|list_dir|read_file|write_file|find_files|download)$/.test(s.tool || s.name || '')))); }
 
   // Point d'entrée de Muse : nom actuel de l'outil, un seul passage par ordre, réponse allégée
   async call(name, args = {}, depth = 0) {
@@ -147,6 +149,7 @@ class Agent {
         for (const f of list) if (!fs.existsSync(f)) return { ok: false, sent: false, error: 'Fichier introuvable : ' + f };
         return this.messenger.send({ ...a, files: list }, epoch);
       }
+      case 'read_messages': return this.messenger.one({ to: a.from || a.to, app: a.app, count: a.count, read: true }, epoch);
       case 'answer': return this.asks.answer(a);
       case 'windows': return E('windows');
       case 'ui_snapshot': return E('snapshot', { window: a.window, query: a.query || a.contains, role: a.role, limit: a.limit, all: a.all });
