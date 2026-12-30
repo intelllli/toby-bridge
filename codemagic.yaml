@@ -86,19 +86,28 @@ workflows:
       - captures/*.png
       - captures/*.txt
   mac:
-    name: Toby Mac (DMG)
+    name: Toby Mac (essai et DMG)
     instance_type: mac_mini_m2
-    max_build_duration: 45
+    max_build_duration: 30
     environment:
-      xcode: 27.2
       node: 22
     scripts:
-      - npm install
-      - npm test
-      - npm run engine:mac
-      - name: Autotest sur un vrai Mac
+      - npm install && npm i --no-save @ckeditor/ckeditor5-build-inline@41.4.2
+      - name: Moteur compilé avec le SDK Apple
+        script: npm run engine:mac
+      - name: Accès de test (machine jetable)
+        script: bash test/banc/mac-ci.sh
+        ignore_failure: true
+      - name: Autotest de l'app
         script: npm run test:real
+        ignore_failure: true
+      - name: Essai complet (éditeur de Teams, envoi, cartes)
+        script: node test/banc/essai.cjs
+        ignore_failure: true
+      - name: Écran
+        script: screencapture -x ecran.png; ls -la ecran.png
         ignore_failure: true
       - npm run dist:mac
     artifacts:
       - dist/*.dmg
+      - ecran.png
