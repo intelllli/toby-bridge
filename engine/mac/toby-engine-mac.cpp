@@ -7,6 +7,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #endif
+#include <dirent.h>
 #include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -66,6 +67,8 @@ static bool has(const json& a, const char* k) { auto i = a.find(k); return i != 
 static std::mutex g_outM, g_refM, g_winM; static std::atomic<bool> g_cancel{false}; static std::set<pid_t> g_own; static std::atomic<uint32_t> g_last{0};
 static void emit(const json& j) { Str s = j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n"; std::lock_guard<std::mutex> l(g_outM); fwrite(s.data(), 1, s.size(), stdout); fflush(stdout); }
 
+static void trace(const Str& m) { static bool on = getenv("TOBY_TRACE") != nullptr; if (on) emit({{"event", "trace"}, {"t", (int)std::fmod(nowMs(), 1e6)}, {"m", m}}); }
+
 // ---------- apps et fenêtres ----------
 struct App { pid_t pid; Str name, bundle; bool active; };
 static id workspace() { return msg(cls("NSWorkspace"), "sharedWorkspace"); }
@@ -82,9 +85,14 @@ static uint32_t winId(AXUIElementRef w) { static GetWin f = (GetWin)dlsym(RTLD_D
 struct Win { uint32_t id; CF<AXUIElementRef> el, app; Str title, name, bundle; pid_t pid; bool min, dialog, front; };
 static std::map<uint32_t, Win> g_wins;
 static std::set<pid_t> g_woken;
-static void wake(AXUIElementRef app, pid_t p) {                        // Electron et Chromium n'exposent leur contenu que si on le demande
+static bool chromium(pid_t p, const Str& bundle) {
+  Str b = norm(bundle); for (const char* k : {"com.microsoft.teams", "com.google.chrome", "com.microsoft.edgemac", "com.brave.", "com.vivaldi.", "com.operasoftware.", "company.thebrowser.", "org.chromium."}) if (b.rfind(k, 0) == 0) return true;
+  id a = msg(cls("NSRunningApplication"), "runningApplicationWithProcessIdentifier:", p), u = a ? msg(a, "bundleURL") : nullptr; if (!u) return false; Str dir = u8((CFTypeRef)msg(u, "path")) + "/Contents/Frameworks"; DIR* d = opendir(dir.c_str()); if (!d) return false; bool y = false;
+  while (dirent* f = readdir(d)) { Str n = f->d_name; if (n.find("Chrom") != Str::npos || n.find("Electron Framework") != Str::npos || n.find("WebView2") != Str::npos || n.find("Microsoft Edge") != Str::npos) y = true; } closedir(d); return y;
+}
+static void wake(AXUIElementRef app, pid_t p, const Str& bundle) {     // Electron et Chromium n'exposent leur contenu que si on le demande
   { std::lock_guard<std::mutex> l(g_winM); if (!g_woken.insert(p).second) return; }
-  setAttr(app, "AXManualAccessibility", kCFBooleanTrue);
+  bool a = setAttr(app, "AXManualAccessibility", kCFBooleanTrue), b = !a && chromium(p, bundle) && setAttr(app, "AXEnhancedUserInterface", kCFBooleanTrue); trace(Str("réveil : manuel=") + (a ? "1" : "0") + " étendu=" + (b ? "1" : "0"));
 }
 static std::vector<Win> wins() {
   std::vector<Win> v; pid_t f = frontPid();
@@ -120,11 +128,11 @@ static bool target(const json& a, Win& w) {
     if (!ok) return false;
   }
   if (g_own.count(w.pid)) fail("Les fenêtres de Toby Bridge ne sont pas pilotables à distance.", "own_window");
-  g_last = w.id; wake(w.app, w.pid); return true;
+  g_last = w.id; wake(w.app, w.pid, w.bundle); return true;
 }
 static Win must(const json& a) { Win w; if (!target(a, w)) fail(has(a, "window") ? "Fenêtre introuvable : " + str(a, "window") : "Aucune fenêtre ciblée, précise window.", "no_window"); return w; }
 
-// Si l'app passe devant toute seule, on rend la place à la tienne, sauf si TU viens de cliquer
+// Si l'app passe devant toute seule, on rend la place à la tienne, sauf si TU viens de cliquer ou de faire Cmd+Tab
 static std::atomic<bool> g_flash{false};
 struct Guard {
   pid_t before = frontPid(); bool stolen = false, back = false;
@@ -132,20 +140,20 @@ struct Guard {
   void check(pid_t t) {
     if (!before || before == t) return; if (frontPid() == t) { stolen = true; back = give(before); }
     pid_t b = before; double t0 = nowMs();
-    std::thread([b, t, t0] { Pool p; while (nowMs() - t0 < 2500) { ms(40); if (g_flash) continue; if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) * 1000 < nowMs() - t0) return; if (frontPid() == t) { emit({{"event", "focus"}, {"restored", give(b)}}); } } }).detach();
+    std::thread([b, t, t0] { Pool p; double cmd = 0; while (nowMs() - t0 < 2500) { ms(40); if (g_flash) continue; if (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskCommand) cmd = nowMs(); if (nowMs() - cmd < 500) { if (frontPid() == t) return; continue; } if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) * 1000 < nowMs() - t0) return; if (frontPid() == t) { emit({{"event", "focus"}, {"restored", give(b)}}); } } }).detach();
   }
   void put(json& o) const { o["focusKept"] = !stolen || back; }
 };
 
 // ---------- éléments ----------
-struct El { CF<AXUIElementRef> el; pid_t pid = 0; uint32_t win = 0; Str role, sub, name, value, aid; double x = 0, y = 0, w = 0, h = 0; bool enabled = true, focus = false, sel = false, hasExp = false, exp = false, pwd = false; };
+struct El { CF<AXUIElementRef> el; pid_t pid = 0; uint32_t win = 0; Str role, sub, name, value, aid; double x = 0, y = 0, w = 0, h = 0; bool enabled = true, focus = false, sel = false, hasExp = false, exp = false, pwd = false, item = false; };
 static std::map<int, El> g_refs; static int g_next = 1;
 static const std::map<Str, std::pair<const char*, bool>>& roles() {
   static const std::map<Str, std::pair<const char*, bool>> m = {{"AXButton", {"button", true}}, {"AXTextField", {"edit", true}}, {"AXTextArea", {"edit", true}}, {"AXComboBox", {"combobox", true}}, {"AXPopUpButton", {"combobox", true}}, {"AXCheckBox", {"checkbox", true}}, {"AXRadioButton", {"radio", true}}, {"AXLink", {"link", true}}, {"AXMenuItem", {"menuitem", true}}, {"AXMenuButton", {"button", true}}, {"AXMenuBarItem", {"menuitem", true}}, {"AXRow", {"listitem", true}}, {"AXCell", {"cell", true}}, {"AXSlider", {"slider", true}}, {"AXIncrementor", {"spinner", true}}, {"AXDisclosureTriangle", {"button", true}}, {"AXStaticText", {"text", false}}, {"AXImage", {"image", false}}, {"AXGroup", {"group", false}}, {"AXWebArea", {"document", false}}, {"AXHeading", {"text", false}}, {"AXList", {"list", false}}, {"AXTable", {"table", false}}, {"AXOutline", {"tree", false}}, {"AXTabGroup", {"tabs", false}}, {"AXWindow", {"window", false}}, {"AXSheet", {"window", false}}};
   return m;
 }
-static Str roleName(const El& e) { if (e.sub == "AXTabButton") return "tab"; if (e.sub == "AXSwitch") return "checkbox"; if (e.sub == "AXOutlineRow") return "treeitem"; auto i = roles().find(e.role); return i == roles().end() ? "other" : i->second.first; }
-static bool act(const El& e) { auto i = roles().find(e.role); return i != roles().end() && i->second.second; }
+static Str roleName(const El& e) { if (e.item) return "listitem"; if (e.sub == "AXTabButton") return "tab"; if (e.sub == "AXSwitch") return "checkbox"; if (e.sub == "AXOutlineRow") return "treeitem"; auto i = roles().find(e.role); return i == roles().end() ? "other" : i->second.first; }
+static bool act(const El& e) { if (e.item) return true; auto i = roles().find(e.role); return i != roles().end() && i->second.second; }
 static bool edit(const El& e) { return e.role == "AXTextField" || e.role == "AXTextArea" || e.role == "AXComboBox"; }
 static El readEl(AXUIElementRef r, std::vector<CF<AXUIElementRef>>* kids) {
   static const char* K[] = {"AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXEnabled", "AXFocused", "AXPosition", "AXSize", "AXSelected", "AXExpanded", "AXPlaceholderValue", "AXHelp", "AXChildren"};
@@ -160,9 +168,9 @@ static El readEl(AXUIElementRef r, std::vector<CF<AXUIElementRef>>* kids) {
   return e;
 }
 // Lignes, cellules et boutons sans nom : on leur donne le texte de leurs enfants
-static void walk(AXUIElementRef r, const Win& w, std::vector<El>& out, double end, int depth, Str* bubble) {
-  if (out.size() > 5000 || nowMs() > end || depth > 60) return; std::vector<CF<AXUIElementRef>> kids; El e = readEl(r, &kids); e.pid = w.pid; e.win = w.id; size_t at = out.size(); bool mine = depth > 0; if (mine) out.push_back(e);
-  Str txt; for (auto& k : kids) { Str b; walk(k, w, out, end, depth + 1, &b); if (!b.empty() && txt.size() < 160) txt += (txt.empty() ? "" : " ") + b; }
+static void walk(AXUIElementRef r, const Win& w, std::vector<El>& out, double end, int depth, Str* bubble, bool list = false) {
+  if (out.size() > 5000 || nowMs() > end || depth > 60) return; std::vector<CF<AXUIElementRef>> kids; El e = readEl(r, &kids); e.pid = w.pid; e.win = w.id; e.item = list && (e.role == "AXStaticText" || e.role == "AXGroup"); size_t at = out.size(); bool mine = depth > 0; if (mine) out.push_back(e);
+  Str txt; for (auto& k : kids) { Str b; walk(k, w, out, end, depth + 1, &b, e.role == "AXList"); if (!b.empty() && txt.size() < 160) txt += (txt.empty() ? "" : " ") + b; }
   if (mine && e.name.empty() && act(e) && !edit(e)) out[at].name = clip(txt, 160);
   if (bubble) *bubble = e.role == "AXStaticText" ? e.name : (e.name.empty() ? txt : e.name);
 }
@@ -245,7 +253,7 @@ static bool record(pid_t p, uint32_t win, uint8_t kind, uint8_t sub) {
 }
 struct Active {
   pid_t p; uint32_t w; bool on = false;
-  Active(pid_t p_, uint32_t w_) : p(p_), w(w_) { if ((w & 0x40000000) || frontPid() == p) return; on = record(p, w, 0x0D, 1); if (!on) return; ms(35); record(p, w, 1, 0); record(p, w, 2, 0); ms(45); }
+  Active(pid_t p_, uint32_t w_) : p(p_), w(w_) { if ((w & 0x40000000) || frontPid() == p) return; on = record(p, w, 0x0D, 1); trace(Str("active=") + (on ? "1" : "0") + " psn=" + (sky().psn ? "1" : "0") + " rec=" + (sky().rec ? "1" : "0") + " post=" + (sky().post ? "1" : "0")); if (!on) return; ms(35); record(p, w, 1, 0); record(p, w, 2, 0); ms(45); }
   ~Active() { if (on) record(p, w, 0x0D, 2); }
 };
 static void deliver(pid_t p, CGEventRef e) { if (!p) CGEventPost(kCGHIDEventTap, e); else if (sky().post) sky().post(p, e); else CGEventPostToPid(p, e); }   // p = 0 : vrai clavier, pendant une bascule éclair
@@ -277,6 +285,7 @@ static Str content(const El& e) {
   Str v = tidy(u8(attr(e.el, "AXValue"))); if (v.empty()) { Win w; std::vector<El> k; walk(e.el, w, k, nowMs() + 600, 0, nullptr); Str a; for (auto& x : k) if (x.role == "AXStaticText" && !x.name.empty()) a += (a.empty() ? "" : "\n") + x.name; v = tidy(a); }
   if (!v.empty() && (norm(v) == norm(e.name) || norm(v) == norm(u8(attr(e.el, "AXPlaceholderValue"))))) v.clear(); return v;
 }
+static bool web(const El& e) { return attr(e.el, "ChromeAXNodeId") || attr(e.el, "AXDOMClassList") || attr(e.el, "AXDOMIdentifier"); }
 static bool strict(const Str& a, const Str& b) { auto k = [](const Str& s) { Str o; for (char c : tidy(s)) if ((unsigned char)c > ' ') o += c; return o; }; return k(a) == k(b); }
 enum { NON = 0, OUI = 1, DEUX = 2, MELANGE = 3 };
 static size_t countOf(const Str& h, const Str& n) { size_t c = 0, i = 0; while (!n.empty() && (i = h.find(n, i)) != Str::npos) { c++; i += n.size(); } return c; }
@@ -297,7 +306,7 @@ static bool range(const El& e, CFIndex at, CFIndex len) {
   for (int i = 0; i < 6; i++) { CF<CFTypeRef> c = attr(e.el, "AXSelectedTextRange"); if (c && AXValueGetValue((AXValueRef)(CFTypeRef)c, kAXValueTypeCFRange, &g) && g.length >= len && (len || g.location >= at)) return true; ms(20); } return false;
 }
 static bool focused(const El& e) { return u8(attr(e.el, "AXFocused")) == "1"; }
-static bool takeFocus(const El& e) { for (int i = 0; i < 3; i++) { if (focused(e)) return true; setAttr(e.el, "AXFocused", kCFBooleanTrue); for (int j = 0; j < 8; j++) { ms(20); if (focused(e)) return true; } } return false; }
+static bool takeFocus(const El& e) { for (int i = 0; i < 3; i++) { if (focused(e)) { trace("curseur en place, essai " + std::to_string(i)); return true; } setAttr(e.el, "AXFocused", kCFBooleanTrue); for (int j = 0; j < 8; j++) { ms(20); if (focused(e)) { trace("curseur posé, essai " + std::to_string(i)); return true; } } } trace("curseur refusé"); return false; }
 static Key shortcut(const char* s) { return parse(s); }
 static void selectAll(const El& e, pid_t to, const Str& cur) { if (!cur.empty() && range(e, 0, length16(u8(attr(e.el, "AXValue"))))) return; press(to, shortcut("cmd+a")); ms(30); }
 static bool clearField(const El& e, pid_t to) { for (int i = 0; i < 2; i++) { Str c = content(e); if (c.empty()) return true; if (!focused(e) && !takeFocus(e)) return false; selectAll(e, to, c); Key k; k.vk = 51; press(to, k); for (double end = nowMs() + 700; nowMs() < end; ms(25)) if (content(e).empty()) return true; } return content(e).empty(); }
@@ -317,7 +326,8 @@ static bool isDoc(const El& e) { static const std::set<Str> d = {"com.apple.text
 // Presse-papiers prêté : le tien est mis de côté puis rendu, sauf si tu as copié autre chose entre-temps
 struct Clip {
   id pb = msg(cls("NSPasteboard"), "generalPasteboard"), keep = msg(msg(cls("NSMutableArray"), "alloc"), "init"); long mine = -1;
-  Clip() { id items = msg(pb, "pasteboardItems"); for (unsigned long i = 0, n = items ? msg<unsigned long>(items, "count") : 0; i < n; i++) { id it = msg(items, "objectAtIndex:", i), cp = msg(msg(msg(cls("NSPasteboardItem"), "alloc"), "init"), "autorelease"), ty = msg(it, "types"); for (unsigned long j = 0, m = msg<unsigned long>(ty, "count"); j < m; j++) { id t = msg(ty, "objectAtIndex:", j), d = msg(it, "dataForType:", t); if (d) msg<BOOL>(cp, "setData:forType:", d, t); } msg<void>(keep, "addObject:", cp); } }
+  Clip() { if (msg<BOOL>(pb, "respondsToSelector:", sel_registerName("accessBehavior"))) { long b = msg<long>(pb, "accessBehavior"); if (b == 1 || b == 3) return; }   // macOS demanderait un accord pour lire ta copie : on s'en passe
+    id items = msg(pb, "pasteboardItems"); for (unsigned long i = 0, n = items ? msg<unsigned long>(items, "count") : 0; i < n; i++) { id it = msg(items, "objectAtIndex:", i), cp = msg(msg(msg(cls("NSPasteboardItem"), "alloc"), "init"), "autorelease"), ty = msg(it, "types"); for (unsigned long j = 0, m = msg<unsigned long>(ty, "count"); j < m; j++) { id t = msg(ty, "objectAtIndex:", j), d = msg(it, "dataForType:", t); if (d) msg<BOOL>(cp, "setData:forType:", d, t); } msg<void>(keep, "addObject:", cp); } }
   void put(id objects) { msg<long>(pb, "clearContents"); msg<BOOL>(pb, "writeObjects:", objects); mine = msg<long>(pb, "changeCount"); }
   // Les gestionnaires de presse-papiers sont priés d'ignorer ce passage
   void text(const Str& s) { id it = msg(msg(msg(cls("NSPasteboardItem"), "alloc"), "init"), "autorelease"), a = msg(cls("NSMutableArray"), "array"); msg<BOOL>(it, "setString:forType:", (id)(CFStringRef)cs(s), (id)(CFStringRef)cs("public.utf8-plain-text")); for (const char* t : {"org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"}) msg<BOOL>(it, "setString:forType:", (id)(CFStringRef)cs(""), (id)(CFStringRef)cs(t)); msg<void>(a, "addObject:", it); put(a); }
@@ -342,7 +352,7 @@ static json opSet(const json& a) {
   Str text; for (char c : str(a, "text")) if (c != '\r') text += c; bool append = flag(a, "append"), front = flag(a, "flash"), keys = front || flag(a, "keys"), allow = flag(a, "allowFlash", true), kept = false, blind = false; Guard g; json fl; const char* how = nullptr;
   Str cur = e.pwd ? "" : content(e), got = cur; int st = NON;
   if (!has(a, "append") && !flag(a, "replace") && !cur.empty() && !text.empty() && compare(cur, text) == NON && isDoc(e)) { append = kept = true; text = "\n" + text; }   // document déjà rempli : on ajoute, on n'efface pas
-  Str want = append && !cur.empty() ? cur + text : text; bool rich = hasKids(e) && !isDoc(e);
+  Str want = append && !cur.empty() ? cur + text : text; bool rich = (hasKids(e) && !isDoc(e)) || (e.role == "AXTextArea" && web(e)); trace(Str("écrire : riche=") + (rich ? "1" : "0") + " lu=" + clip(cur, 80));
   if (!append && !text.empty() && strict(cur, want)) { how = "already"; st = OUI; }
   if (!how && !keys && !rich && !e.pwd && settable(e, "AXSelectedText") && (append || isDoc(e))) { CFIndex n = length16(u8(attr(e.el, "AXValue"))); if ((append ? range(e, n, 0) : range(e, 0, n)) && setAttr(e.el, "AXSelectedText", (CFStringRef)cs(text)) && (st = settle(e, want, 300, 1500, got)) == OUI) how = "insert"; }   // garde la mise en forme et l'annulation
   if (!how && !keys && !rich && content(e) == cur && settable(e, "AXValue") && setAttr(e.el, "AXValue", (CFStringRef)cs(want))) { if (e.pwd) { how = "value"; blind = true; } else if ((st = settle(e, want, 350, 1500, got)) == OUI) how = "value"; }
@@ -359,7 +369,7 @@ static json opSet(const json& a) {
           tries++; typed = true; if (y.paste) { Clip c; c.text(put); press(to, shortcut("cmd+v")); if (!e.pwd) settle(e, want, 1200, 6000, got); else ms(400); } else typeTo(to, put, to ? std::function<bool()>() : [&] { return frontPid() == e.pid; });
         };
         try { if (y.front) { json f = flash(e.pid, win, [&] { work(0); if (typed && !y.paste && !e.pwd) { Str z; settle(e, want, 400, 2500, z); } ms(40); }); if (fl.is_null()) fl = f; else fl["ms"] = fl["ms"].get<int>() + f["ms"].get<int>(); } else { Active on(e.pid, e.win); work(e.pid); if (typed && !e.pwd) settle(e, want, 900, 5000 + 25 * (int)put.size(), got); } } catch (Fail& f) { err = f.msg; code = f.code; if (g_cancel) throw; break; }
-        g.check(e.pid); if (e.pwd) { how = y.how; blind = true; break; } st = settle(e, want, 900, 4000 + 25 * (int)put.size(), got); if (st == OUI) { how = y.how; break; }
+        g.check(e.pid); if (e.pwd) { how = y.how; blind = true; break; } st = settle(e, want, 900, 4000 + 25 * (int)put.size(), got); trace(Str(y.how) + " -> " + std::to_string(st) + " lu=" + clip(got, 80) + (err.empty() ? "" : " err=" + err)); if (st == OUI) { how = y.how; break; }
         if (got.empty() && was.empty() && !put.empty() && y.front) { how = y.how; blind = true; break; } if (got == was) break;
       }
       if (how) break;

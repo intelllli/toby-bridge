@@ -7,7 +7,7 @@ main{display:flex;flex-direction:column;min-height:0}#h{padding:6px;border-botto
 <nav><div role="tree" aria-label="Conversations" id="t"></div></nav>
 <main><div id="h"><span role="heading" aria-level="2" id="ht"></span> <button id="p"></button></div><div id="l" role="log" aria-label="Messages"></div><div id="pj" role="group" aria-label="Pièces jointes"></div><div id="c"></div>
 <div role="toolbar" aria-label="Rédaction"><button aria-label="Mettre en forme">A</button><button aria-label="Émoji, GIF et autocollants">:)</button><button aria-label="Joindre un fichier">+</button><button id="s" aria-label="Envoyer (Ctrl+Entrée)">&gt;</button></div></main>
-<script src="../../../node_modules/@ckeditor/ckeditor5-build-inline/build/ckeditor.js"></script><script>
+<script src="ckeditor.js"></script><script>
 const P=new URLSearchParams(location.search);const busy=+P.get('busy')||0,lag=+P.get('lag')||0,label=P.get('label')||'Taper un message';
 // Noms inventés, choisis pour piéger la recherche : virgules, accents, noms contenus dans d'autres
 const conv=[['Lucien Dupont','Vu à 10:02',1],['Lucien Martin','ok pour demain',1],['bleu, bleü, bleuet NE PAS ENTRER','Vous : salut',10],['Équipe Lune','Marc : c’est bon',4],['Équipe Lune, Mars & Cie','Zoé : parfait',6],['Zoé Ferrand','à demain !',1],['Projet Alpha/Bêta (2026)','Vous : envoyé',3],['Lancement','Marc : 3, 2, 1',5]];

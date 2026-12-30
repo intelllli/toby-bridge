@@ -33,7 +33,7 @@ class MacEngine extends Engine {
     const hit = this.scan().map((x) => { const m = norm(x.name); return { x, s: m === n ? 100 : m.startsWith(n) ? 80 - (m.length - n.length) : (' ' + m).includes(' ' + n) ? 50 : 0 }; }).filter((h) => h.s > 0).sort((a, b) => b.s - a.s)[0]?.x;
     const before = new Set(((await super.call('windows')).windows || []).map((w) => w.id));
     const isPath = /^(\/|~|https?:)/.test(app), dest = isPath ? [app.replace(/^~/, os.homedir())] : ['-a', hit ? hit.path : app];
-    const r = await run('/usr/bin/open', [...(front ? [] : ['-g']), ...(newWindow ? ['-n'] : []), ...dest, ...(target ? [target.replace(/^"|"$/g, '').replace(/^~/, os.homedir())] : [])]);   // -g : ouvre sans passer devant
+    const r = await run('/usr/bin/open', [...(front ? [] : ['-g']), ...(newWindow ? ['-n'] : []), ...dest, ...(target ? [target.replace(/^"|"$/g, '').replace(/^~/, os.homedir())] : hit?.name === 'TextEdit' ? ['--args', '-NSShowAppCentricOpenPanelInsteadOfUntitledFile', 'NO'] : [])]);   // -g : ouvre sans passer devant
     if (!r.ok) return { ok: false, code: 'launch', error: 'App introuvable ou lancement refusé : ' + app };
     const end = Date.now() + timeout;
     while (Date.now() < end) { const l = await super.call('windows'); if (l.code === 'no_permission') return { ok: true, launched: app, note: l.error }; const w = l.windows?.find((x) => !before.has(x.id)); if (w) return { ok: true, launched: hit?.name || app, window: w, focusKept: true }; await sleep(80); }

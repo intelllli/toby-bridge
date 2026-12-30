@@ -13,7 +13,7 @@
     "engine:mac": "bash engine/mac/build.sh",
     "dist:mac": "npm run engine:mac && electron-builder --mac",
     "test:real": "node test/real.test.cjs",
-    "test:banc": "npm i --no-save @ckeditor/ckeditor5-build-inline@41.4.2 && node test/banc/essai.cjs",
+    "test:banc": "node test/banc/essai.cjs",
     "dist:mac-linux": "bash engine/mac/build.sh && node build/make-mac.cjs"
   },
   "devDependencies": {

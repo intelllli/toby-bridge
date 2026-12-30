@@ -3,3 +3,5 @@ dist/
 dist-mac/
 .wrangler/
 resources/toby-engine-mac*
+test/banc/app/ckeditor.js
+captures/

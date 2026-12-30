@@ -91,23 +91,32 @@ workflows:
     max_build_duration: 30
     environment:
       node: 22
+      vars:
+        CAPTURES: $CM_BUILD_DIR/captures
     scripts:
-      - npm install && npm i --no-save @ckeditor/ckeditor5-build-inline@41.4.2
+      - npm install --no-audit --no-fund
       - name: Moteur compilé avec le SDK Apple
         script: npm run engine:mac
+      - name: Paquets comme ceux qui sont livrés
+        script: |
+          set -e
+          python3 -m venv /tmp/zig && /tmp/zig/bin/pip -q install ziglang==0.17.1
+          curl -fsSL https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-aarch64-apple-darwin.tar.gz | tar -xz -C /tmp
+          PATH=/tmp/zig/bin:$PATH ZIG=1 RCODESIGN=/tmp/apple-codesign-0.29.0-aarch64-apple-darwin/rcodesign npm run dist:mac-linux
+          cp resources/toby-engine-mac-aarch64 resources/toby-engine-mac
+          shasum -a 256 resources/toby-engine-mac-*
+          for a in dist-mac/*/"Toby Bridge.app"; do codesign --verify --deep --strict --verbose=2 "$a"; codesign -dv "$a" 2>&1 | grep -E "Identifier|Signature|flags"; done
       - name: Accès de test (machine jetable)
         script: bash test/banc/mac-ci.sh
         ignore_failure: true
-      - name: Autotest de l'app
+      - name: Autotest du moteur
         script: npm run test:real
         ignore_failure: true
       - name: Essai complet (éditeur de Teams, envoi, cartes)
         script: node test/banc/essai.cjs
         ignore_failure: true
-      - name: Écran
-        script: screencapture -x ecran.png; ls -la ecran.png
+      - name: App livrée, de bout en bout
+        script: node test/banc/app-mac.cjs dist-mac/*-arm64/"Toby Bridge.app"
         ignore_failure: true
-      - npm run dist:mac
     artifacts:
-      - dist/*.dmg
-      - ecran.png
+      - captures/*

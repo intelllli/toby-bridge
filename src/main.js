@@ -167,6 +167,7 @@ else {
     if (!(process.argv.includes('--hidden') || settings.startMinimized)) openMain();
     if (first || !settings.relayUrl) openWizard();
   });
+  if (MAC) app.on('activate', () => S.tray && openMain());                                  // rouvrir l'app depuis le Finder ou Spotlight montre sa fenêtre
   app.on('window-all-closed', () => {});
   app.on('before-quit', () => { S.quitting = true; S.relay?.stop(); S.server?.close(); engine?.stop(); sh?.close(); browser?.dispose(); globalShortcut.unregisterAll(); });
 }
