@@ -1,0 +1,16 @@
+# Joue le rôle de l'iPhone dans Réglages : se connecte à Toby et va au bout de l'appairage.
+# idevice est une copie modifiée par ../faux-iphone.sh, jamais celle qui est livrée.
+[package]
+name = "faux-iphone"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+idevice = { path = "idevice", default-features = false, features = ["remote_pairing", "ring"] }
+tokio = { version = "1", features = ["full"] }
+
+[profile.dev]
+opt-level = 1
+debug = false

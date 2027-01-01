@@ -4,7 +4,7 @@
 PROJECT       = LoopCtrl.xcodeproj
 SCHEME        = LoopCtrl
 DERIVED_DATA  = build
-BUILD_DIR     = $(DERIVED_DATA)/Build/Products/Debug-iphoneos
+BUILD_DIR     = $(DERIVED_DATA)/Build/Products/Release-iphoneos
 APP           = LoopCtrl.app
 IPA           = Toby.ipa
 XCTEST_BUNDLE = LoopCtrlUITests.xctest
@@ -47,6 +47,7 @@ build: Frameworks/IDevice.xcframework $(PROJECT)/project.pbxproj chrome
 		-project $(PROJECT) \
 		-derivedDataPath $(DERIVED_DATA) \
 		-scheme $(SCHEME) \
+		-configuration Release \
 		-destination "generic/platform=iOS" \
 		$(XCODE_SIGNING) \
 		ARCHS=arm64 \

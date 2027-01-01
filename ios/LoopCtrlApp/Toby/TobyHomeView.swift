@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// L'accueil de Toby : trois étapes à cocher, puis Démarrer.
+/// L'accueil de Toby : quatre étapes à cocher, puis Démarrer.
 struct TobyHomeView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var runnerAdmin: RunnerAdmin
@@ -11,6 +11,8 @@ struct TobyHomeView: View {
     @StateObject private var mounter = DDIMounter()
     @ObservedObject private var link = TobyLink.shared
 
+    @State private var paired = PairingFileStore.exists
+    @State private var showPair = false
     @State private var ready = DeveloperDiskImage.status().isMounted
     @State private var showSetup = false
     @State private var showEngine = false
@@ -47,8 +49,7 @@ struct TobyHomeView: View {
             #if targetEnvironment(simulator)
             essai()
             #endif
-            runner.startPolling()
-            engineLink.startPolling()
+            watchEngine()
             link.start()
         }
         .onDisappear { runner.stopPolling(); engineLink.stopPolling() }
@@ -57,7 +58,9 @@ struct TobyHomeView: View {
             starting = false
             startError = L10n.ui(.runnerStartFailed)
         }
+        .onChange(of: ready) { _ in watchEngine() }
         .onChange(of: runner.isRunning) { on in if on { starting = false; startError = nil } }
+        .sheet(isPresented: $showPair, onDismiss: refresh) { TobyPairView() }
         .sheet(isPresented: $showSetup, onDismiss: refresh) { DDIMountView() }
         .sheet(isPresented: $showEngine, onDismiss: refresh) {
             OptionsView(runner: runner, link: engineLink)
@@ -121,6 +124,7 @@ struct TobyHomeView: View {
         W98Window(title: "Toby s'est fermé tout seul") {
             Text("Envoie le rapport à Claude : il dit exactement ce qui a cassé. Il ne contient ni jeton ni mot de passe.")
                 .font(W98.font()).foregroundColor(W98.dark).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: cause(of: report)).font(W98.font()).foregroundColor(W98.bad).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button(copied == "crash" ? "Rapport copié" : "Copier le rapport") {
                     UIPasteboard.general.string = report
@@ -129,6 +133,13 @@ struct TobyHomeView: View {
                 Button("Fermer") { TobyCrash.forget(); crash = nil }.buttonStyle(W98ButtonStyle())
             }
         }
+    }
+
+    /// La ligne qui résume le rapport : une capture d'écran suffit alors à comprendre.
+    private func cause(of report: String) -> String {
+        let lines = report.split(separator: "\n").dropFirst()
+        let line = lines.first { $0.hasPrefix("FIGÉ") || $0.hasPrefix("FERMÉ") || $0.contains("Exception") } ?? lines.first ?? ""
+        return String(line.prefix(160))
     }
 
     // MARK: - LiveContainer
@@ -146,15 +157,19 @@ struct TobyHomeView: View {
 
     private var setupWindow: some View {
         W98Window(title: "Installation") {
-            step(1, "Préparer cet iPhone", done: ready)
-            if !ready {
-                Button("Commencer") { showSetup = true }.buttonStyle(W98ButtonStyle()).disabled(mounter.isRunning)
+            step(1, "Appairer cet iPhone", done: ready || paired)
+            if !ready, !paired {
+                Button("Commencer") { showPair = true }.buttonStyle(W98ButtonStyle(bold: true))
             }
-            step(2, "Relier Toby à Internet", done: !relay.isEmpty)
+            step(2, "Installer les outils", done: ready)
+            if !ready, paired {
+                Button("Installer") { showSetup = true }.buttonStyle(W98ButtonStyle()).disabled(mounter.isRunning)
+            }
+            step(3, "Relier Toby à Internet", done: !relay.isEmpty)
             if relay.isEmpty {
                 Button("Configurer le relais") { showRelay = true }.buttonStyle(W98ButtonStyle())
             }
-            step(3, "Présenter Toby à Muse", done: link.museSeen)
+            step(4, "Présenter Toby à Muse", done: link.museSeen)
             if !relay.isEmpty {
                 museButtons
                 Text("Envoie le message à Muse. Il ouvrira une fenêtre sécurisée : c'est là que tu colles le jeton, jamais dans la discussion.")
@@ -285,7 +300,8 @@ struct TobyHomeView: View {
     private func essai() {
         switch ProcessInfo.processInfo.environment["TOBY_ESSAI"] ?? UserDefaults.standard.string(forKey: "TobyEssai") {
         case "preparation": showSetup = true
-        case "appairage": showSetup = true; OnDevicePairing.shared.start()
+        case "appairage": showPair = true; OnDevicePairing.shared.start()
+        case "fige": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Thread.sleep(forTimeInterval: 600) }
         case "port": Task { _ = await LocalDevVPN.probeTunnel() }
         case "relais": showRelay = true
         case "plantage": fatalError("essai")
@@ -300,15 +316,21 @@ struct TobyHomeView: View {
         Task { try? await Task.sleep(nanoseconds: 1_500_000_000); await runner.check() }
     }
 
+    /// Sans les outils, le moteur ne peut pas tourner : inutile de l'interroger.
+    private func watchEngine() {
+        if ready { runner.startPolling(); engineLink.startPolling() } else { runner.stopPolling(); engineLink.stopPolling() }
+    }
+
     private func refresh() {
+        paired = PairingFileStore.exists
         ready = DeveloperDiskImage.status().isMounted
         // Après un redémarrage tout est encore là sauf les outils : on les remet sans rien demander
-        guard !ready, !showSetup, !mounter.isRunning, !probing, PairingFileStore.exists, DeveloperDiskImageStore.isComplete,
+        guard !ready, !showSetup, !showPair, !OnDevicePairing.shared.isRunning, !mounter.isRunning, !probing, PairingFileStore.exists, DeveloperDiskImageStore.isComplete,
               NetworkTypeMonitor.shared.current == .wifi else { return }
         probing = true
         Task { @MainActor in
             defer { probing = false }
-            guard await LocalDevVPN.probeTunnel() == .reachable, !showSetup, !mounter.isRunning else { return }
+            guard await LocalDevVPN.probeTunnel() == .reachable, !showSetup, !showPair, !mounter.isRunning else { return }
             await mounter.mount()
             ready = DeveloperDiskImage.status().isMounted
         }

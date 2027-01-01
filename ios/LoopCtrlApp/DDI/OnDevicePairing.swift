@@ -1,25 +1,18 @@
-// Modifié pour Toby Bridge (voir NOTICE-TOBY.md).
-import BackgroundTasks
+// Réécrit pour Toby Bridge (voir NOTICE-TOBY.md). Annonce et relais d'après l'idée de Locus (MIT).
 import Foundation
 import IDevice
+import Network
+import UIKit
 import UserNotifications
-import dnssd
 
-/// Device-initiated pairing (iOS 27+): this app becomes the "computer" the
-/// device pairs with, and keeps the RemotePairing record the DDI mount needs.
+/// L'appairage d'iOS 27, fait depuis l'iPhone lui-même : Toby joue l'ordinateur que
+/// Réglages › Mode développeur propose d'appairer.
 ///
-/// Settings › Privacy & Security › Developer Mode lists hosts that advertise
-/// `_remotepairing-pairable-host._tcp` on the local network. idevice runs the
-/// listener and the SRP exchange; this file supplies the two things an iOS app
-/// has to do differently from a desktop host:
-///  * the Bonjour record goes through mDNSResponder (`DNSServiceRegister`),
-///    because idevice's own raw-multicast advertiser needs an entitlement apps
-///    don't get — hence the patched `pairable_host_accept_unadvertised`;
-///  * the wait survives the user switching to Settings, by asking for
-///    continued-processing time, whose system UI also carries the PIN.
+/// Règle de ce fichier : rien d'autre que l'affichage sur le fil principal. Annonce Bonjour, réseau,
+/// son et notifications passent par des services d'iOS qui peuvent mettre des secondes à répondre ;
+/// appelés depuis le fil principal, ils figent l'app et iOS finit par la fermer.
 @MainActor
 final class OnDevicePairing: ObservableObject {
-
     static let shared = OnDevicePairing()
 
     static var isSupported: Bool {
@@ -27,18 +20,8 @@ final class OnDevicePairing: ObservableObject {
         return false
     }
 
-    /// The host name Settings shows.
-    static let hostName = "Toby"
-    static let serviceType = "_remotepairing-pairable-host._tcp."
-    /// SideStore ajoute l'équipe à l'identifiant de l'app en la signant, sans toucher à la liste
-    /// BGTaskSchedulerPermittedIdentifiers : l'identifiant déclaré ne correspond alors plus à l'app, et
-    /// demander cette tâche ferme l'app d'une exception qu'on ne peut pas rattraper. On ne s'en sert
-    /// que si la déclaration est bien la nôtre ; sinon le son muet suffit à rester éveillé.
-    nonisolated fileprivate static let backgroundIdentifier: String? = {
-        let declared = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
-        guard let own = Bundle.main.bundleIdentifier, declared.contains(own + ".pairing") else { return nil }
-        return own + ".pairing"
-    }()
+    /// Le nom affiché par Réglages.
+    nonisolated static let hostName = "Toby"
 
     enum Phase: Equatable {
         case idle
@@ -49,135 +32,156 @@ final class OnDevicePairing: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle {
-        didSet { loopctrlLog("Pairing phase → \(phase)") }
+        didSet {
+            TobyBlackBox.pairing = isRunning
+            #if targetEnvironment(simulator)
+            // Le faux iPhone de Scripts/essai-simulateur.sh lit le code ici
+            if case .showPin(let pin) = phase { try? pin.write(toFile: NSHomeDirectory() + "/Library/essai-code.txt", atomically: true, encoding: .utf8) }
+            #endif
+            if case .showPin = phase { loopctrlLog("Pairing phase → code shown") } else { loopctrlLog("Pairing phase → \(phase)") }
+        }
     }
+    /// Réglages peut voir Toby.
+    @Published private(set) var visible = false
+    /// iOS refuse l'accès au réseau local.
+    @Published private(set) var denied = false
 
     var isRunning: Bool {
-        if case .waiting = phase { return true }
-        if case .showPin = phase { return true }
-        return false
+        switch phase {
+        case .waiting, .showPin: return true
+        default: return false
+        }
     }
 
     private var attempt: PairingAttempt?
-    private let bonjour = BonjourRecord()
-    private let background = ContinuedProcessing()
+    private var restarts = 0
+    private var stopping = false
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
     private init() {}
 
-    /// Registers the continued-processing launch handler. BGTaskScheduler only
-    /// accepts this before the app finishes launching.
-    nonisolated static func registerBackgroundTask() {
-        guard let backgroundIdentifier else {
-            loopctrlLog("Pairing: re-signed app, continued processing left out")
-            return
-        }
-        ContinuedProcessing.register(identifier: backgroundIdentifier) {
-            shared.background.adopt($0, stillWanted: shared.isRunning) { shared.stop() }
-        }
-    }
-
     func start() {
         guard Self.isSupported, !isRunning else { return }
+        restarts = 0
+        stopping = false
+        denied = false
         phase = .waiting
-        Notice.adoptHost()
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        // Garde l'app éveillée pendant que l'utilisateur est dans Réglages
-        SilentAudioKeepAlive.shared.start()
-        if let identifier = Self.backgroundIdentifier {
-            background.begin(identifier: identifier,
-                             title: Self.hostName,
-                             subtitle: L10n.t(.pairWaitingSubtitle))
-        }
+        Notice.prepare()
+        stayAwake(true)
+        listen()
+    }
 
-        let attempt = PairingAttempt(hostName: Self.hostName) { [weak self] event in
-            self?.handle(event)
-        }
+    func stop() {
+        guard isRunning else { return }
+        stopping = true
+        attempt?.cancel()
+    }
+
+    private func listen() {
+        visible = false
+        let attempt = PairingAttempt { [weak self] id, event in self?.handle(event, from: id) }
         self.attempt = attempt
         attempt.run()
         loopctrlLog("Pairing: listener starting")
     }
 
-    func stop() {
-        guard isRunning else { return }
-        attempt?.cancel()
-    }
-
-    private func handle(_ event: PairingAttempt.Event) {
+    private func handle(_ event: PairingAttempt.Event, from id: UUID) {
+        guard let attempt, attempt.id == id else { return }
         switch event {
-        case .listening(let instance, let port, let txt):
-            if bonjour.publish(instance: instance, type: Self.serviceType, port: port, txt: txt) {
-                loopctrlLog("Pairing: published \(instance), port \(port)")
-            } else {
-                loopctrlLog("Pairing: could not publish the Bonjour record")
-            }
-
+        case .published(let port):
+            visible = true
+            denied = false
+            loopctrlLog("Pairing: published, port \(port)")
+        case .denied:
+            denied = true
+            loopctrlLog("Pairing: local network denied")
         case .pin(let pin):
-            guard isRunning else { return }
+            guard isRunning, !stopping else { return }
             phase = .showPin(pin)
-            let body = String(format: L10n.t(.pairPinBody), pin)
-            Notice.post(.pin, title: L10n.t(.pairPinTitle), body: body)
-            background.update(subtitle: body, step: .pinShown)
-
+            Notice.post(.pin, title: L10n.t(.pairPinTitle), body: String(format: L10n.t(.pairPinBody), pin))
         case .ended(let result):
-            attempt = nil
-            bonjour.withdraw()
+            self.attempt = nil
+            visible = false
             Notice.withdraw(.pin)
-            // Le moteur, s'il tourne, partage cette session audio : on la lui laisse
-            if !InProcessRunner.bootstrapped { SilentAudioKeepAlive.shared.stop() }
             conclude(result)
         }
     }
 
     private func conclude(_ result: Result<Data, Error>) {
-        let record: Data
         switch result {
+        case .success(let record):
+            do {
+                try PairingFileStore.store(record)
+                finish(.paired)
+                NotificationCenter.default.post(name: PairingFileStore.didImport, object: nil)
+                Notice.post(.done, title: L10n.t(.pairDoneTitle), body: L10n.t(.pairDoneBody))
+            } catch { finish(.failed(error.localizedDescription)) }
         case .failure(let error):
-            let message = error.localizedDescription
-            // The user pressed Cancel; nothing went wrong.
-            phase = message.contains("canceled by user") ? .idle : .failed(message)
-            background.end(success: false)
-            return
-        case .success(let data):
-            record = data
+            if stopping { return finish(.idle) }
+            loopctrlLog("Pairing: attempt ended: \(error.localizedDescription)")
+            if case .showPin = phase {
+                return finish(.failed("Le code n'a pas été accepté, ou Réglages a coupé. Relance l'appairage et entre le nouveau code."))
+            }
+            // Rien n'était commencé : on se remet à l'écoute, sans rien demander
+            restarts += 1
+            guard restarts <= 10 else { return finish(.failed("L'appairage n'arrive pas à démarrer : \(error.localizedDescription)")) }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard isRunning, self.attempt == nil else { return }
+                if stopping { finish(.idle) } else { listen() }
+            }
         }
+    }
 
-        do {
-            try PairingFileStore.store(record)
-        } catch {
-            phase = .failed(error.localizedDescription)
-            background.end(success: false)
-            return
+    private func finish(_ phase: Phase) {
+        self.phase = phase
+        stayAwake(false)
+    }
+
+    /// Réglages passe devant pendant l'appairage : le son muet garde Toby éveillé, et le délai
+    /// d'arrière-plan couvre les secondes où il démarre.
+    private func stayAwake(_ on: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = on
+        if on {
+            SilentAudioKeepAlive.shared.start()
+            guard backgroundTask == .invalid else { return }
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "toby.appairage") { [weak self] in
+                MainActor.assumeIsolated { self?.endBackgroundTask() }
+            }
+        } else {
+            // Le moteur, s'il tourne, partage cette session audio : on la lui laisse
+            if !InProcessRunner.bootstrapped { SilentAudioKeepAlive.shared.stop() }
+            endBackgroundTask()
         }
-        NotificationCenter.default.post(name: PairingFileStore.didImport, object: nil)
-        phase = .paired
-        Notice.post(.done, title: L10n.t(.pairDoneTitle), body: L10n.t(.pairDoneBody))
-        background.end(success: true)
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 }
 
-// MARK: - One pairing attempt
+// MARK: - Une tentative
 
-/// Owns one blocking `pairable_host_accept_unadvertised` call on its own
-/// thread, and reports back on the main actor. The C callbacks can't capture,
-/// so they find the attempt through `context`, which the attempt keeps alive
-/// (`retainedSelf`) until the call has returned.
+/// Un appel bloquant à idevice, sur son propre fil, et l'annonce qui va avec. Les rappels C ne peuvent
+/// rien capturer : ils retrouvent la tentative par `context`, gardée en vie jusqu'au retour de l'appel.
 private final class PairingAttempt: @unchecked Sendable {
-
     enum Event {
-        case listening(instance: String, port: UInt16, txt: [String: String])
+        case published(UInt16)
+        case denied
         case pin(String)
         case ended(Result<Data, Error>)
     }
 
-    private let hostName: String
-    private let deliver: @MainActor (Event) -> Void
+    let id = UUID()
+    private let deliver: @MainActor (UUID, Event) -> Void
     private let token: OpaquePointer?
-    private var retainedSelf: Unmanaged<PairingAttempt>?
+    private let beacon = PairingBeacon()
 
-    init(hostName: String, deliver: @escaping @MainActor (Event) -> Void) {
-        self.hostName = hostName
+    init(deliver: @escaping @MainActor (UUID, Event) -> Void) {
         self.deliver = deliver
-        self.token = pairable_host_cancel_new()
+        token = pairable_host_cancel_new()
     }
 
     /// Libéré ici, et pas à la fin de l'attente : « Arrêter » pouvait encore s'en servir juste après.
@@ -185,13 +189,14 @@ private final class PairingAttempt: @unchecked Sendable {
 
     func run() {
         let context = Unmanaged.passRetained(self)
-        retainedSelf = context
         let worker = Thread { [self] in
             let result = accept(context: context.toOpaque())
+            beacon.stop()
             send(.ended(result))
-            retainedSelf?.release()
+            context.release()
         }
-        worker.name = "loopctrl.pairing"
+        worker.name = "toby.appairage"
+        worker.stackSize = 4 << 20
         worker.qualityOfService = .userInitiated
         worker.start()
     }
@@ -201,41 +206,44 @@ private final class PairingAttempt: @unchecked Sendable {
     }
 
     fileprivate func send(_ event: Event) {
-        let deliver = self.deliver
-        DispatchQueue.main.async { MainActor.assumeIsolated { deliver(event) } }
+        let deliver = self.deliver, id = self.id
+        DispatchQueue.main.async { MainActor.assumeIsolated { deliver(id, event) } }
+    }
+
+    fileprivate func listening(instance: String, port: UInt16, txt: [String: String]) {
+        beacon.start(instance: instance, txt: txt, target: port) { [weak self] event in
+            switch event {
+            case .ready(let port): self?.send(.published(port))
+            case .denied: self?.send(.denied)
+            case .failed(let why):
+                loopctrlLog("Pairing: \(why)")
+                self?.cancel()
+            }
+        }
     }
 
     private func accept(context: UnsafeMutableRawPointer) -> Result<Data, Error> {
         var record: OpaquePointer?
-        let failure = hostName.withCString { name in
-            pairable_host_accept_unadvertised(name, nil, 0,
-                                              onListening, onPin, context,
-                                              token, nil, nil, &record)
+        let failure = OnDevicePairing.hostName.withCString { name in
+            pairable_host_accept_unadvertised(name, nil, 0, onListening, onPin, context, token, nil, nil, &record)
         }
-        if let failure {
-            return .failure(Self.error("Pairing", failure))
-        }
-        guard let record else {
-            return .failure(DDIError.ffi("Pairing", "no pairing file returned"))
-        }
+        if let failure { return .failure(Self.error("Appairage", failure)) }
+        guard let record else { return .failure(DDIError.ffi("Appairage", "aucun fichier reçu")) }
         defer { rp_pairing_file_free(record) }
 
         var bytes: UnsafeMutablePointer<UInt8>?
         var count: UInt = 0
         if let failure = rp_pairing_file_to_bytes(record, &bytes, &count) {
-            return .failure(Self.error("Reading the new pairing file", failure))
+            return .failure(Self.error("Lecture du nouvel appairage", failure))
         }
-        guard let bytes, count > 0 else {
-            return .failure(DDIError.ffi("Reading the new pairing file", "empty"))
-        }
+        guard let bytes, count > 0 else { return .failure(DDIError.ffi("Lecture du nouvel appairage", "vide")) }
         defer { idevice_data_free(bytes, count) }
         return .success(Data(UnsafeBufferPointer(start: bytes, count: Int(count))))
     }
 
     private static func error(_ operation: String, _ raw: UnsafeMutablePointer<IdeviceFfiError>) -> Error {
         defer { idevice_error_free(raw) }
-        let text = raw.pointee.message.map { String(cString: $0) } ?? "code \(raw.pointee.code)"
-        return DDIError.ffi(operation, text)
+        return DDIError.ffi(operation, raw.pointee.message.map { String(cString: $0) } ?? "code \(raw.pointee.code)")
     }
 
     static func from(_ context: UnsafeMutableRawPointer?) -> PairingAttempt? {
@@ -250,11 +258,9 @@ private func onListening(_ instance: UnsafePointer<CChar>?, _ port: UInt16,
     guard let attempt = PairingAttempt.from(context), let instance else { return }
     var txt: [String: String] = [:]
     for i in 0..<Int(count) {
-        if let key = keys?[i], let value = values?[i] {
-            txt[String(cString: key)] = String(cString: value)
-        }
+        if let key = keys?[i], let value = values?[i] { txt[String(cString: key)] = String(cString: value) }
     }
-    attempt.send(.listening(instance: String(cString: instance), port: port, txt: txt))
+    attempt.listening(instance: String(cString: instance), port: port, txt: txt)
 }
 
 private func onPin(_ pin: UnsafePointer<CChar>?, _ context: UnsafeMutableRawPointer?) {
@@ -262,144 +268,144 @@ private func onPin(_ pin: UnsafePointer<CChar>?, _ context: UnsafeMutableRawPoin
     attempt.send(.pin(String(cString: pin)))
 }
 
-// MARK: - Bonjour
+// MARK: - Annonce et relais
 
-/// One registered DNS-SD service, published through mDNSResponder.
-@MainActor
-private final class BonjourRecord {
-    private var registration: DNSServiceRef?
+/// Annonce Toby à Réglages avec Network.framework et fait suivre la connexion à idevice sur la boucle
+/// locale. idevice n'accepte qu'une connexion : on ne la lui passe qu'au premier octet reçu, pour
+/// qu'une connexion d'essai vide ne gâche pas l'appairage. Tout se passe sur `queue`.
+private final class PairingBeacon: @unchecked Sendable {
+    enum Event { case ready(UInt16), denied, failed(String) }
 
-    func publish(instance: String, type: String, port: UInt16, txt: [String: String]) -> Bool {
-        withdraw()
+    private let queue = DispatchQueue(label: "toby.appairage.reseau", qos: .userInitiated)
+    private var listener: NWListener?
+    private var waiting: [ObjectIdentifier: NWConnection] = [:]
+    private var inbound: NWConnection?
+    private var outbound: NWConnection?
 
-        var record = TXTRecordRef()
-        TXTRecordCreate(&record, 0, nil)
-        defer { TXTRecordDeallocate(&record) }
-        for (key, value) in txt {
-            let bytes = Array(value.utf8.prefix(255))
-            _ = TXTRecordSetValue(&record, key, UInt8(bytes.count), bytes)
-        }
-
-        // DNS-SD wants the type without the trailing dot and the port in
-        // network byte order.
-        let regType = type.hasSuffix(".") ? String(type.dropLast()) : type
-        var ref: DNSServiceRef?
-        let status = DNSServiceRegister(&ref, 0, 0, instance, regType, nil, nil,
-                                        port.bigEndian,
-                                        TXTRecordGetLength(&record),
-                                        TXTRecordGetBytesPtr(&record),
-                                        nil, nil)
-        guard status == DNSServiceErrorType(kDNSServiceErr_NoError), let ref else { return false }
-        DNSServiceSetDispatchQueue(ref, .main)
-        registration = ref
-        return true
-    }
-
-    func withdraw() {
-        if let registration { DNSServiceRefDeallocate(registration) }
-        registration = nil
-    }
-}
-
-// MARK: - Background time
-
-/// Continued-processing time (iOS 26+) for the wait in Settings. Without it,
-/// pairing still works as long as LoopCtrl stays in front.
-@MainActor
-private final class ContinuedProcessing {
-
-    enum Step: Int64 {
-        case started = 1
-        case pinShown = 2
-        case finished = 3
-    }
-
-    /// Typed as AnyObject so the class itself needs no availability gate.
-    private var task: AnyObject?
-    private var subtitle: String?
-    private var step: Step = .started
-    nonisolated(unsafe) private static var registered = false
-
-    nonisolated static func register(identifier: String, onLaunch: @escaping @MainActor (AnyObject) -> Void) {
-        guard #available(iOS 26, *) else { return }
-        registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { launched in
-            MainActor.assumeIsolated { onLaunch(launched) }
+    func start(instance: String, txt: [String: String], target: UInt16, report: @escaping (Event) -> Void) {
+        queue.async { [self] in
+            guard let port = NWEndpoint.Port(rawValue: target) else { return report(.failed("bad port")) }
+            let listener: NWListener
+            let parameters = NWParameters.tcp
+            parameters.includePeerToPeer = true
+            do { listener = try NWListener(using: parameters) } catch { return report(.failed("listener: \(error)")) }
+            listener.service = NWListener.Service(name: instance, type: "_remotepairing-pairable-host._tcp",
+                                                  domain: "local", txtRecord: NWTXTRecord(txt))
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .waiting(let error), .failed(let error):
+                    if case .dns(let code) = error, code == -65570 { report(.denied) }
+                    else if case .failed = state { report(.failed("listener: \(error)")) }
+                default: break
+                }
+            }
+            listener.serviceRegistrationUpdateHandler = { [weak listener] change in
+                if case .add = change { report(.ready(listener?.port?.rawValue ?? 0)) }
+            }
+            listener.newConnectionHandler = { [weak self] in self?.greet($0, target: port) }
+            listener.start(queue: queue)
+            self.listener = listener
         }
     }
 
-    func begin(identifier: String, title: String, subtitle: String) {
-        guard #available(iOS 26, *), Self.registered else { return }
-        self.subtitle = subtitle
-        step = .started
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: subtitle)
-        // A busy system queues the request; adopt(_:) sorts out a late launch.
-        request.strategy = .queue
-        do {
-            try BGTaskScheduler.shared.submit(request)
-        } catch {
-            loopctrlLog("Pairing: no continued-processing time (\(error.localizedDescription))")
+    func stop() {
+        queue.async { [self] in
+            listener?.cancel()
+            listener = nil
+            waiting.values.forEach { $0.cancel() }
+            waiting.removeAll()
+            // idevice rend la main juste après son dernier message : on lui laisse le temps d'arriver à Réglages
+            let sides = [inbound, outbound]
+            queue.asyncAfter(deadline: .now() + 2) { sides.forEach { $0?.cancel() } }
         }
     }
 
-    func adopt(_ launched: AnyObject, stillWanted: Bool, onExpiry: @escaping @MainActor () -> Void) {
-        guard #available(iOS 26, *), let launched = launched as? BGContinuedProcessingTask else { return }
-        guard stillWanted else {
-            // The attempt ended before the system launched the task.
-            launched.setTaskCompleted(success: step == .finished)
-            return
+    private func greet(_ connection: NWConnection, target: NWEndpoint.Port) {
+        guard inbound == nil else { return connection.cancel() }
+        let key = ObjectIdentifier(connection)
+        waiting[key] = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled: self?.waiting[key] = nil
+            default: break
+            }
         }
-        task = launched
-        launched.progress.totalUnitCount = Step.finished.rawValue
-        launched.expirationHandler = { Task { @MainActor in onExpiry() } }
-        refresh()
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, done, error in
+            guard let self, self.waiting[key] != nil else { return }
+            self.waiting[key] = nil
+            guard let data, !data.isEmpty, error == nil, self.inbound == nil, self.listener != nil else { return connection.cancel() }
+            self.join(connection, target: target, first: data, ended: done)
+        }
     }
 
-    func update(subtitle: String, step: Step) {
-        self.subtitle = subtitle
-        self.step = step
-        refresh()
+    private func join(_ connection: NWConnection, target: NWEndpoint.Port, first: Data, ended: Bool) {
+        loopctrlLog("Pairing: Settings connected")
+        let local = NWConnection(host: .ipv4(.loopback), port: target, using: .tcp)
+        inbound = connection
+        outbound = local
+        let close = { connection.cancel(); local.cancel() }
+        for side in [connection, local] {
+            side.stateUpdateHandler = { if case .failed = $0 { close() } }
+        }
+        local.start(queue: queue)
+        local.send(content: first, completion: .contentProcessed { if $0 != nil { close() } })
+        if ended { return close() }
+        Self.pump(from: connection, to: local, close: close)
+        Self.pump(from: local, to: connection, close: close)
     }
 
-    func end(success: Bool) {
-        step = success ? .finished : step
-        guard #available(iOS 26, *), let running = task as? BGContinuedProcessingTask else { return }
-        running.progress.completedUnitCount = Step.finished.rawValue
-        running.setTaskCompleted(success: success)
-        task = nil
-    }
-
-    private func refresh() {
-        guard #available(iOS 26, *), let running = task as? BGContinuedProcessingTask else { return }
-        running.progress.completedUnitCount = step.rawValue
-        if let subtitle { running.updateTitle(OnDevicePairing.hostName, subtitle: subtitle) }
+    private static func pump(from: NWConnection, to: NWConnection, close: @escaping () -> Void) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, done, error in
+            guard let data, !data.isEmpty else {
+                // Ce côté a fini : on laisse partir ce qui reste avant de fermer
+                return to.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in close() })
+            }
+            to.send(content: data, completion: .contentProcessed { failure in
+                if failure != nil || error != nil || done { close() } else { pump(from: from, to: to, close: close) }
+            })
+        }
     }
 }
 
 // MARK: - Notifications
 
+/// Le code d'appairage, affiché par-dessus Réglages.
 private enum Notice: String {
-    case pin = "loopctrl.pairing.pin"
-    case done = "loopctrl.pairing.done"
+    case pin = "toby.appairage.code"
+    case done = "toby.appairage.fini"
+
+    private static let queue = DispatchQueue(label: "toby.appairage.notifications", qos: .userInitiated)
 
     /// Dans LiveContainer, iOS n'affiche que les notifications faites au nom de LiveContainer.
     /// Sans ça, le code n'apparaîtrait pas pendant que tu es dans Réglages.
-    static func adoptHost() {
-        guard TobyHost.isGuest, let host = TobyHost.bundleIdentifier else { return }
-        let center = UNUserNotificationCenter.current()
-        let selector = NSSelectorFromString("setBundleIdentifier:")
-        if center.responds(to: selector) { center.perform(selector, with: host) }
+    static func prepare() {
+        queue.async {
+            let center = UNUserNotificationCenter.current()
+            let selector = NSSelectorFromString("setBundleIdentifier:")
+            if TobyHost.isGuest, let host = TobyHost.bundleIdentifier, center.responds(to: selector) {
+                center.perform(selector, with: host)
+            }
+            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                loopctrlLog("Pairing: notifications \(granted ? "allowed" : "off")\(error.map { " (\($0.localizedDescription))" } ?? "")")
+            }
+        }
     }
 
     static func post(_ notice: Notice, title: String, body: String) {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: notice.rawValue, content: content, trigger: nil))
+        queue.async {
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.interruptionLevel = .timeSensitive
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: notice.rawValue, content: content, trigger: nil)) { error in
+                if let error { loopctrlLog("Pairing: notification refused: \(error.localizedDescription)") }
+            }
+        }
     }
 
     static func withdraw(_ notice: Notice) {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notice.rawValue])
+        queue.async { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notice.rawValue]) }
     }
 }

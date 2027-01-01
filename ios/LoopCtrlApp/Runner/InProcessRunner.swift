@@ -93,6 +93,7 @@ enum InProcessRunner {
         let configuration = try makeConfiguration(testBundleURL: bundleURL)
 
         bootstrapped = true
+        TobyBlackBox.rest()
         MainThreadStallLog.start()
         holdBackgroundTaskUntilTestStarts()
         BootstrapForegroundGuard.arm()

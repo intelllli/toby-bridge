@@ -53,7 +53,7 @@ targets:
         PRODUCT_NAME: LoopCtrl
         INFOPLIST_KEY_CFBundleDisplayName: Toby
         GENERATE_INFOPLIST_FILE: YES
-        MARKETING_VERSION: "3.3.0"
+        MARKETING_VERSION: "3.4.0"
         CURRENT_PROJECT_VERSION: 1
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -113,6 +113,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(LOOPCTRL_BUNDLE_PREFIX).toby.uitests"
+        # L'app est optimisée, pas le moteur : LoopCtrl ne l'a jamais distribué autrement.
+        SWIFT_OPTIMIZATION_LEVEL: "-Onone"
         # Dans LiveContainer, l'exécutable principal est le sien : ses LC_RPATHs ne mènent pas à
         # XCTest. Le module les porte donc lui-même.
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) /System/Developer/Library/Frameworks /System/Developer/usr/lib /Developer/Library/Frameworks /Developer/usr/lib"
@@ -125,6 +127,23 @@ targets:
         # unreachable — skipped on cellular).
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Toby parle à cet iPhone par le réseau local."
         TEST_HOST: ""
+  # Le doigt qui fait tout l'appairage sur simulateur (Scripts/essai-appairage.sh). Jamais livré.
+  TobyEssai:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/TobyEssai
+    dependencies:
+      - target: LoopCtrl
+        embed: false
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(LOOPCTRL_BUNDLE_PREFIX).toby.essai"
+        TEST_TARGET_NAME: LoopCtrl
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+
   # Logic tests for LoopCtrlKit code that needs nothing from iOS (pairing
   # request bookkeeping, remote service invites and connection state, the
   # relay tunnel's framing and the screen stream's sealing). macOS, so they run without a simulator or device:
@@ -165,6 +184,15 @@ schemes:
     build:
       targets:
         LoopCtrl: all
+  TobyEssai:
+    build:
+      targets:
+        LoopCtrl: all
+        TobyEssai: [test]
+    test:
+      config: Release
+      targets:
+        - TobyEssai
   LoopCtrlKitTests:
     build:
       targets:

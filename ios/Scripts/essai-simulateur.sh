@@ -12,12 +12,14 @@ dit() { echo "=== [$SECONDS s] $*"; }
 attends() { local fin=$((SECONDS + $1)); shift; until "$@" > /dev/null 2>&1; do [ $SECONDS -lt $fin ] || return 1; sleep 1; done; }
 verdict() { if [ "$2" = 0 ]; then echo "OK    $1"; else echo "RATÉ  $1"; RATES=$((RATES + 1)); fi; }
 
-xcodebuild build -project LoopCtrl.xcodeproj -scheme LoopCtrl -derivedDataPath build-sim \
-    -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO > "$OUT/build-sim.log" 2>&1 \
-    || { grep -E "error:" "$OUT/build-sim.log" | sort -u | head -30; exit 1; }
-APP="$ROOT/build-sim/Build/Products/Debug-iphonesimulator/LoopCtrl.app"
+# La même version optimisée que celle qui est livrée, avec le test qui la touche au doigt
+xcodebuild build-for-testing -project LoopCtrl.xcodeproj -scheme TobyEssai -configuration Release -derivedDataPath build-sim \
+    -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= > "$OUT/build-sim.log" 2>&1 \
+    || { grep -E "error:" "$OUT/build-sim.log" | sort -u | head -30; tail -5 "$OUT/build-sim.log"; exit 1; }
+PLAN="$(ls "$ROOT"/build-sim/Build/Products/*.xctestrun | head -1)"
+FAUX_IPHONE="$(Scripts/faux-iphone.sh "$ROOT/build/idevice-src" "$ROOT/build/faux-iphone" 2> "$OUT/faux-iphone.log")" || { tail -20 "$OUT/faux-iphone.log"; exit 1; }
+APP="$(mktemp -d)/LoopCtrl.app"; cp -R "$ROOT/build-sim/Build/Products/Release-iphonesimulator/LoopCtrl.app" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $ID" "$APP/Info.plist"
-/usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers" "$APP/Info.plist"
 codesign --force --deep --sign - "$APP" 2>/dev/null
 
 export LIRE="$(mktemp -d)/lire"; swiftc -suppress-warnings Scripts/lire-ecran.swift -o "$LIRE" || LIRE=true
@@ -40,45 +42,17 @@ lance() { borne 15 xcrun simctl terminate "$SIM" "$ID" 2>/dev/null; borne 40 xcr
 photo() { borne 20 xcrun simctl io "$SIM" screenshot --type=png "$OUT/$1.png" > "$OUT/photo.txt" 2>&1 || borne 20 xcrun simctl io "$SIM" screenshot --type=png --display=1 "$OUT/$1.png" > "$OUT/photo.txt" 2>&1 || tail -2 "$OUT/photo.txt"; "$LIRE" "$OUT/$1.png"; sips -Z 1100 "$OUT/$1.png" > /dev/null 2>&1; }
 journaux() { borne 20 cat "$(xcrun simctl get_app_container "$SIM" "$ID" data)"/Library/Logs/LoopCtrl/*.log; }
 
-dit "L'ancien code ferme-t-il l'app ?"
-TMP="$(mktemp -d)"; mkdir "$TMP/Ancien.app"
-cat > "$TMP/Ancien.swift" <<'SWIFT'
-import SwiftUI
-import BackgroundTasks
-func dit(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
-@main struct Ancien: App {
-  init() {
-    let id = Bundle.main.bundleIdentifier! + ".pairing"
-    dit("ANCIEN register \(BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { _ in })")
-    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-      do { try BGTaskScheduler.shared.submit(BGContinuedProcessingTaskRequest(identifier: id, title: "a", subtitle: "b")); dit("ANCIEN submit ok") } catch { dit("ANCIEN submit \(error)") }
-    }
-  }
-  var body: some Scene { WindowGroup { Text("Ancien") } }
-}
-SWIFT
-xcrun -sdk iphonesimulator swiftc -suppress-warnings -target arm64-apple-ios27.0-simulator -parse-as-library -Xlinker -headerpad -Xlinker 0x1000 -module-name Ancien "$TMP/Ancien.swift" -o "$TMP/Ancien.app/Ancien"
-cat > "$TMP/Ancien.app/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.intelli.ancien.ABCDE12345</string><key>CFBundleExecutable</key><string>Ancien</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1</string><key>CFBundleVersion</key><string>1</string><key>UILaunchScreen</key><dict/><key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict><key>MinimumOSVersion</key><string>27.0</string>
-<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>com.intelli.ancien.pairing</string></array></dict></plist>
-PLIST
-codesign --force --sign - "$TMP/Ancien.app" 2>/dev/null; xcrun simctl install "$SIM" "$TMP/Ancien.app"
-xcrun simctl launch --console-pty "$SIM" com.intelli.ancien.ABCDE12345 > "$OUT/ancien.txt" 2>&1 & ANCIEN=$!
-if attends 90 grep "ANCIEN register" "$OUT/ancien.txt"; then
-    sleep 6; grep -E "ANCIEN|reason|Terminating" "$OUT/ancien.txt" | cut -c1-300 | head -6
-    if vivant com.intelli.ancien; then echo "(l'ancien code survit sur le simulateur)"; else echo "(l'ancien code FERME l'app)"; fi
-else echo "(ancien code : jamais démarré, essai non concluant)"; tail -3 "$OUT/ancien.txt"; fi
-kill $ANCIEN 2>/dev/null; xcrun simctl uninstall "$SIM" com.intelli.ancien.ABCDE12345
-
 xcrun simctl install "$SIM" "$APP"
 if [ -z "${SEUL_LIVECONTAINER:-}" ]; then
+dit "Tout l'appairage, au doigt"
+Scripts/essai-appairage.sh "$SIM" "$OUT" app com.intelli.toby "xcrun simctl get_app_container $SIM com.intelli.toby data" "$FAUX_IPHONE" "$PLAN"; verdict "appairage complet" $?
+xcrun simctl uninstall "$SIM" com.intelli.toby
 dit "Écrans"
 lance; attends 90 eval 'journaux | grep "App launched"'; sleep 4; photo 1-accueil; vivant "$ID"; verdict "accueil" $?
 lance -TobyEssai preparation; sleep 5; photo 2-preparation
 lance -TobyEssai relais; sleep 5; photo 3-relais
 
-dit "Appairage"
+dit "Attente dans Réglages"
 lance -TobyEssai appairage; attends 60 eval 'journaux | grep "Pairing: published"'; sleep 2; photo 4-appairage; vivant "$ID"; verdict "appairage lancé" $?
 borne 30 xcrun simctl launch "$SIM" com.apple.Preferences > /dev/null; sleep 40; photo 7-reglages
 vivant "$ID"; verdict "toujours là après 40 s dans Réglages" $?
@@ -102,12 +76,16 @@ kill $FAUX
 
 dit "Rapport de fermeture"
 lance -TobyEssai plantage; sleep 5; lance; sleep 6; photo 5-rapport
-head -c 300 "$(xcrun simctl get_app_container "$SIM" "$ID" data)/Library/toby-crash.txt"
 vivant "$ID"; verdict "redémarre après une fermeture brutale" $?
+tue() { kill -9 "$(borne 20 xcrun simctl spawn "$SIM" launchctl list | grep "$ID" | awk '{print $1}' | head -1)"; sleep 2; }
+lance -TobyEssai fige; sleep 12; tue; lance; sleep 4; journaux | grep -A12 "Dernière fermeture : FIGÉ" | tail -13; photo 6-fige
+journaux | grep "Dernière fermeture : FIGÉ" > /dev/null; verdict "app figée puis fermée : reconnue" $?
+lance -TobyEssai appairage; sleep 10; tue; lance; sleep 4
+journaux | grep "Dernière fermeture : FERMÉ PENDANT" | tail -1; journaux | grep "Dernière fermeture : FERMÉ PENDANT" > /dev/null; verdict "app fermée pendant l'appairage : reconnue" $?
 ls -t ~/Library/Logs/DiagnosticReports/LoopCtrl*.ips 2>/dev/null | head -3
 
 fi
 dit "Dans LiveContainer"
-Scripts/essai-livecontainer.sh "$SIM" "$OUT" "$APP" "$TMP/Ancien.app"; RATES=$((RATES + $?))
+Scripts/essai-livecontainer.sh "$SIM" "$OUT" "$APP" "$FAUX_IPHONE" "$PLAN"; RATES=$((RATES + $?))
 borne 30 xcrun simctl shutdown "$SIM"
 dit "$RATES raté(s)"; exit "$RATES"

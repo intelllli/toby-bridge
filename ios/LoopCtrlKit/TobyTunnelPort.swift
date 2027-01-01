@@ -23,19 +23,22 @@ enum TobyTunnelPort {
 
     static func find() async -> UInt16? {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: resolve()) }
+            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: resolve()) }
         }
     }
 
     /// Bloquant. Sur le fil principal, seuls les ports déjà connus sont essayés.
     @discardableResult static func resolve() -> UInt16? {
-        lock.lock()
+        // Le fil principal n'attend jamais une recherche lancée ailleurs : elle peut durer des secondes
+        if Thread.isMainThread { guard lock.try() else { return nil } } else { lock.lock() }
         defer { lock.unlock() }
         let known = current == fallback ? [fallback] : [current, fallback]
         for port in known where answers(port) { return keep(port) }
         guard !Thread.isMainThread else { return nil }
+        // Ni réponse ni refus : le tunnel est coupé, il n'y a rien à chercher
+        guard tunnelAnswers() else { return nil }
         for port in advertised() where !known.contains(port) && answers(port) { return keep(port) }
-        guard Date().timeIntervalSince(lastScan) > 20 else { return nil }
+        guard Date().timeIntervalSince(lastScan) > 90 else { return nil }
         lastScan = Date()
         return scan().map(keep)
     }
@@ -46,6 +49,19 @@ enum TobyTunnelPort {
     }
 
     // MARK: - Essai d'un port
+
+    /// Quelque chose, au bout du tunnel, accepte ou refuse-t-il les connexions ?
+    private static func tunnelAnswers() -> Bool {
+        let (fd, state) = open(fallback)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        if state == 0 || state == ECONNREFUSED { return true }
+        guard state == EINPROGRESS else { return false }
+        var wait = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        guard poll(&wait, 1, 700) > 0 else { return false }
+        let code = error(of: fd)
+        return code == 0 || code == ECONNREFUSED
+    }
 
     private static func open(_ port: UInt16) -> (fd: Int32, state: Int32) {
         var address = sockaddr_in()
@@ -174,6 +190,7 @@ enum TobyTunnelPort {
             // Aucun port n'accepte ni ne refuse : le tunnel est coupé, inutile d'insister
             silentBatches = refused == 0 && candidates.isEmpty ? silentBatches + 1 : 0
             if let port = candidates.first(where: { answers($0) }) { return port }
+            usleep(15_000)
         }
         return nil
     }

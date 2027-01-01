@@ -3,6 +3,7 @@ import Foundation
 import UIKit
 
 private var crashFile: Int32 = -1
+private var nextExceptionHandler: (@convention(c) (AnyObject?) -> Void)?
 private let crashFrames = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 96)
 
 /// Garde la raison d'une fermeture brutale, pour la relire au lancement suivant.
@@ -13,23 +14,44 @@ enum TobyCrash {
     static func install() {
         // Écrire dans une connexion que l'autre côté vient de fermer ne doit pas tuer l'app
         signal(SIGPIPE, SIG_IGN)
-        if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty { previous = report(text) }
+        let stopped = TobyBlackBox.open()
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        if !text.isEmpty || stopped != nil { previous = report([text, stopped ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")) }
         crashFrames.initialize(repeating: nil, count: 96)
         crashFile = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         guard crashFile >= 0 else { return }
-        NSSetUncaughtExceptionHandler { exception in
-            let text = "\(exception.name.rawValue) : \(exception.reason ?? "")\n" + exception.callStackSymbols.prefix(40).joined(separator: "\n") + "\n"
-            _ = Array(text.utf8).withUnsafeBytes { write(crashFile, $0.baseAddress, $0.count) }
-        }
+        watchExceptions()
+        // Une pile de secours : sans elle, un débordement de pile ne laisserait aucune trace
+        var spare = stack_t()
+        spare.ss_sp = UnsafeMutableRawPointer.allocate(byteCount: 65_536, alignment: 16)
+        spare.ss_size = 65_536
+        sigaltstack(&spare, nil)
         for code in [SIGABRT, SIGILL, SIGTRAP, SIGSEGV, SIGBUS, SIGFPE] {
-            signal(code) { code in
+            var action = sigaction()
+            action.sa_flags = SA_ONSTACK
+            action.__sigaction_u.__sa_handler = { code in
                 var line: (UInt8, UInt8, UInt8, UInt8) = (83, UInt8(48 + code / 10), UInt8(48 + code % 10), 10)   // « S06 »
                 withUnsafeBytes(of: &line) { _ = write(crashFile, $0.baseAddress, 4) }
                 backtrace_symbols_fd(crashFrames, backtrace(crashFrames, 96), crashFile)
                 signal(code, SIG_DFL)
                 raise(code)
             }
+            sigaction(code, &action, nil)
         }
+    }
+
+    /// LiveContainer neutralise NSSetUncaughtExceptionHandler : on passe par le niveau du dessous.
+    private static func watchExceptions() {
+        typealias Handler = @convention(c) (AnyObject?) -> Void
+        typealias Setter = @convention(c) (Handler?) -> Handler?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_setUncaughtExceptionHandler") else { return }
+        nextExceptionHandler = unsafeBitCast(symbol, to: Setter.self)({ object in
+            if let exception = object as? NSException {
+                let text = "\(exception.name.rawValue) : \(exception.reason ?? "")\n" + exception.callStackSymbols.prefix(40).joined(separator: "\n") + "\n"
+                _ = Array(text.utf8).withUnsafeBytes { write(crashFile, $0.baseAddress, $0.count) }
+            }
+            nextExceptionHandler?(object)
+        })
     }
 
     static func forget() { previous = nil }
@@ -42,7 +64,7 @@ enum TobyCrash {
             .filter({ $0.lastPathComponent.hasPrefix("loopctrl-app-") && !$0.lastPathComponent.hasSuffix("pid\(getpid()).log") })
             .max(by: { $0.lastPathComponent < $1.lastPathComponent }),
            let log = try? String(contentsOf: last, encoding: .utf8) {
-            let tail = log.split(separator: "\n").suffix(40).joined(separator: "\n")
+            let tail = log.split(separator: "\n").suffix(60).joined(separator: "\n")
             out += "\n--- journal ---\n" + tail.replacingOccurrences(of: #"\b\d{6}\b"#, with: "••••••", options: .regularExpression)
         }
         return out

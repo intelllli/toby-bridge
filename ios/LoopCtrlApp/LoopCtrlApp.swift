@@ -4,12 +4,10 @@ import SwiftUI
 @main
 struct LoopCtrlApp: App {
     @StateObject private var appState = AppState()
-    @StateObject private var permission = NetworkPermission()
     /// Clients and log of the runner on this device; shared by Settings and Logs.
     @StateObject private var runnerAdmin = RunnerAdmin()
     /// 远程服务 connections (relay enrolment), shared by the home card and Settings.
     @StateObject private var remote = RemoteServiceStore()
-    @State private var showPermissionAlert = false
     /// Outcome of a pairing file shared to the app, shown as an alert.
     @State private var sharedPairing: SharedPairingResult?
 
@@ -24,11 +22,13 @@ struct LoopCtrlApp: App {
         // that crashes before the user does anything.
         TobyCrash.install()
         loopctrlLog("App launched")
+        #if targetEnvironment(simulator)
+        if let last = TobyCrash.previous { loopctrlLog("Dernière fermeture : " + last.split(separator: "\n").dropFirst().prefix(14).joined(separator: "\n")) }
+        #endif
         if let host = TobyHost.container {
             let version = host.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
             loopctrlLog("Host: LiveContainer \(version)\(TobyHost.isWindowed ? ", windowed" : "")\(TobyHost.isOutdated ? ", outdated" : "")")
         }
-        if !TobyHost.isGuest { OnDevicePairing.registerBackgroundTask() }
     }
 
     var body: some Scene {
@@ -81,20 +81,6 @@ struct LoopCtrlApp: App {
                 return Alert(title: Text(L10n.t(.pairingReceivedTitle)),
                              message: Text(String(format: L10n.t(.pairingReceivedBody), result.fileName)),
                              dismissButton: .default(Text(L10n.t(.doneButton))))
-            }
-            // On a fresh install this raises the system prompts; afterwards it
-            // only reads them back, and a denial is said once per launch.
-            .task { permission.probe() }
-            .onReceive(permission.$networkData.combineLatest(permission.$localNetwork)) { _ in
-                if !permission.denied.isEmpty { showPermissionAlert = true }
-            }
-            .alert(L10n.t(.networkPermissionTitle), isPresented: $showPermissionAlert) {
-                Button(L10n.t(.openSettings)) {
-                    UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-                }
-                Button(L10n.t(.laterButton), role: .cancel) {}
-            } message: {
-                Text(String(format: L10n.t(.networkPermissionBody), permission.denied.joined(separator: ", ")))
             }
         }
     }

@@ -162,8 +162,8 @@ struct DDIMountView: View {
             }
             // LocalDevVPN bounces back a fixed second after it starts
             // connecting, often before the tunnel is up: keep checking until it is.
-            .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
-                if !tunnelUp { refreshVPNState() }
+            .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
+                if !tunnelUp, hasPairingFile, imagesReady, !pairing.isRunning { refreshVPNState() }
             }
             .onChange(of: currentStep) { _ in
                 // A step just finished (or came undone): open the next one.
@@ -787,7 +787,8 @@ struct DDIMountView: View {
         // address looks right: another VPN can use the same range, and
         // LocalDevVPN's addresses are configurable. One probe at a time; the
         // timer fires faster than a failing probe returns.
-        if !probing {
+        // Et jamais pendant l'appairage, ni avant que les étapes précédentes soient faites.
+        if !probing, !pairing.isRunning, hasPairingFile, imagesReady, UIApplication.shared.applicationState == .active {
             probing = true
             Task { @MainActor in
                 let result = await LocalDevVPN.probeTunnel()
