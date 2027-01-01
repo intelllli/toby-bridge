@@ -1,6 +1,7 @@
 #!/bin/bash
 # Compile le faux iPhone à partir des sources d'idevice. Usage : faux-iphone.sh SOURCES_IDEVICE DOSSIER → chemin du programme
 set -euo pipefail
+. "$HOME/.cargo/env" 2>/dev/null || true
 ICI="$(cd "$(dirname "$0")" && pwd)"; TRAVAIL="$2"; mkdir -p "$TRAVAIL"
 # Sources absentes quand la bibliothèque vient du cache
 [ -d "$1/idevice" ] || git clone -q --depth 1 --branch v0.1.68 https://github.com/jkcoxson/idevice.git "$1" >&2

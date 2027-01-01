@@ -56,15 +56,14 @@ workflows:
       - captures/*.log
       - build.log
   essai:
-    name: Essai LiveContainer
+    name: Essais iPhone et LiveContainer
     instance_type: mac_mini_m2
-    max_build_duration: 30
+    max_build_duration: 45
     working_directory: ios
     environment:
       xcode: 27.2
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
-        SEUL_LIVECONTAINER: "1"
     cache:
       cache_paths:
         - $CM_BUILD_DIR/ios/Frameworks
@@ -84,8 +83,8 @@ workflows:
           . "$HOME/.cargo/env" 2>/dev/null || true
           make Frameworks/IDevice.xcframework LoopCtrl.xcodeproj/project.pbxproj > build.log 2>&1 || { tail -40 build.log; exit 1; }
           ./Scripts/stamp-build.sh
-      - name: Essai dans LiveContainer
-        script: perl -e 'alarm 1200; exec @ARGV' Scripts/essai-simulateur.sh "$PWD/captures" < /dev/null
+      - name: Essais
+        script: perl -e 'alarm 2100; exec @ARGV' Scripts/essai-simulateur.sh "$PWD/captures" < /dev/null
     artifacts:
       - captures/*.png
       - captures/*.txt
