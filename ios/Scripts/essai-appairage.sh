@@ -21,8 +21,9 @@ kill $VEILLE 2>/dev/null; cat "$R"/coupe.txt "$R"/appaire.txt 2>/dev/null
 [ $CODE = 0 ] || grep -E "error:|failed|Terminating|crash" "$OUT/$NOM-doigt.log" | sort -u | cut -c1-400 | head -12
 for f in "$R"/*.png; do [ -e "$f" ] && "$LIRE" "$f" && sips -Z 1100 "$f" --out "$OUT/$(basename "$f")" > /dev/null 2>&1; done
 journaux > "$OUT/$NOM-journal.txt"; grep -i "pairing" "$OUT/$NOM-journal.txt" | tail -14
-echo "    plus long blocage de l'écran : $(grep -o "Blocage de l'écran : [0-9]*" "$OUT/$NOM-journal.txt" | grep -o "[0-9]*$" | sort -n | tail -1) ms"
 grep -E "App launched|Blocage de l'écran" "$OUT/$NOM-journal.txt" | head -12; grep -A28 -e "--- fil principal" "$OUT/$NOM-journal.txt" | head -60
-LONG="$(grep -o "Blocage de l'écran : [0-9]*" "$OUT/$NOM-journal.txt" | grep -o "[0-9]*$" | sort -n | tail -1)"
-[ "${LONG:-0}" -lt 2000 ] || { echo "RATÉ  $NOM : l'écran s'est figé"; exit 1; }
+# Le démarrage à froid du simulateur bloque dans le code d'Apple : on juge à partir du premier appairage
+LONG="$(sed -n '/Pairing phase → waiting/,$p' "$OUT/$NOM-journal.txt" | grep -o "Blocage de l'écran : [0-9]*" | grep -o "[0-9]*$" | sort -n | tail -1)"
+echo "    plus long blocage pendant l'appairage : ${LONG:-0} ms"
+[ "${LONG:-0}" -lt 1000 ] || { echo "RATÉ  $NOM : l'écran s'est figé"; exit 1; }
 grep -q "APPAIRÉ" "$R/appaire.txt" 2>/dev/null && [ $CODE = 0 ]
