@@ -19,7 +19,7 @@ final class Appairage: XCTestCase {
         return false
     }
     private func autorise() {
-        for nom in ["Autoriser", "Allow", "OK"] where maison.buttons[nom].exists { photo("demande"); maison.buttons[nom].tap(); return }
+        for nom in ["Allow While Using App", "Autoriser lorsque l’app est active", "Autoriser", "Allow", "OK"] where maison.buttons[nom].exists { photo("demande"); maison.buttons[nom].tap(); return }
     }
     /// Attend un texte, en acceptant ce que l'iPhone demande entre-temps.
     private func attends(_ texte: String, _ secondes: TimeInterval = 40) -> Bool {
@@ -48,6 +48,7 @@ final class Appairage: XCTestCase {
         touche("Commencer")
         touche("Commencer l'appairage")
         XCTAssertTrue(attends("Toby est prêt. À toi :"), "annoncé")
+        for _ in 0..<8 { autorise(); sleep(1) }   // les demandes suivantes
         photo("2-pret")
 
         // Insister : arrêter et recommencer plusieurs fois de suite
@@ -60,7 +61,10 @@ final class Appairage: XCTestCase {
         sleep(20)
         signale("1-coupe")
         XCTAssertTrue(attendsFichier("1-fait", 60), "premier contact")
-        sleep(5)
+        // iOS endort Toby : il doit se réveiller, se réannoncer, et l'appairage marcher quand même
+        signale("1b-endors")
+        XCTAssertTrue(attendsFichier("1b-fait", 60), "sommeil")
+        sleep(6)
         signale("2-appaire")
         XCTAssertTrue(attendsFichier("2-connecte", 60), "second contact")
         sleep(3)

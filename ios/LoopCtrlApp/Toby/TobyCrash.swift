@@ -63,16 +63,30 @@ enum TobyCrash {
     static func forget() { previous = nil }
 
     private static func report(_ text: String) -> String {
-        var out = "Toby \(TobyConfig.version), iOS \(UIDevice.current.systemVersion), \(DeviceInfo.modelIdentifier)\n\(text.prefix(7000))"
+        var out = head + "\n\(text.prefix(7000))"
         // Le journal le plus récent est celui du lancement qui s'est mal terminé
-        if let directory = AppLog.directory,
-           let last = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))?
+        if let last = AppLog.directory.flatMap({ try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) })?
             .filter({ $0.lastPathComponent.hasPrefix("loopctrl-app-") && !$0.lastPathComponent.hasSuffix("pid\(getpid()).log") })
-            .max(by: { $0.lastPathComponent < $1.lastPathComponent }),
-           let log = try? String(contentsOf: last, encoding: .utf8) {
-            let tail = log.split(separator: "\n").suffix(60).joined(separator: "\n")
-            out += "\n--- journal ---\n" + tail.replacingOccurrences(of: #"\b\d{6}\b"#, with: "••••••", options: .regularExpression)
+            .max(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            out += "\n--- journal ---\n" + tail(of: last, 60)
         }
         return out
+    }
+
+    private static var head: String {
+        "Toby \(TobyConfig.version), iOS \(UIDevice.current.systemVersion), \(DeviceInfo.modelIdentifier), \(TobyHost.isGuest ? "LiveContainer \(TobyHost.container?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")" : "installé directement")"
+    }
+
+    /// Le journal en cours, à copier quand quelque chose ne va pas sans que l'app se ferme.
+    @MainActor static func journal() -> String {
+        loopctrlLog("Journal copié, écran d'appairage : \(OnDevicePairing.shared.isRunning ? "en cours" : "arrêté")")
+        Thread.sleep(forTimeInterval: 0.05)   // le temps que cette ligne soit écrite
+        return head + "\n--- journal ---\n" + (AppLog.shared.fileURL.map { tail(of: $0, 200) } ?? "")
+    }
+
+    /// Les derniers événements, sans les codes à 6 chiffres.
+    private static func tail(of url: URL, _ lines: Int) -> String {
+        ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").suffix(lines).joined(separator: "\n")
+            .replacingOccurrences(of: #"\b\d{6}\b"#, with: "••••••", options: .regularExpression)
     }
 }

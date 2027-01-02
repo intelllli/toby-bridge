@@ -1,96 +1,97 @@
+// Modifié pour Toby Bridge (voir NOTICE-TOBY.md).
 import AVFoundation
 import Foundation
-import os
 
-/// Keeps the process alive while the remote service runs.
+/// Garde l'app éveillée en arrière-plan avec un son presque muet, mêlé aux autres sons.
 ///
-/// iOS suspends an app with only `UIBackgroundModes: continuous`; the XCTest
-/// background assertion disappears with Automation Mode. A silent, looping
-/// audio session is the remaining practical keep-alive for a sideloaded
-/// utility. It is deliberately inaudible (`volume = 0`) and mixes with other
-/// audio.
+/// iOS arrête parfois ce son sans prévenir (appel, Siri, AirPods, autre app) et endort alors l'app en
+/// quelques secondes. Il est donc vérifié toutes les 2 secondes et relancé. Tout se passe sur `queue`.
 final class SilentAudioKeepAlive {
     static let shared = SilentAudioKeepAlive()
 
-    private static let log = Logger(subsystem: "top.ebato.loopctrl", category: "keepalive")
     private let queue = DispatchQueue(label: "loopctrl.silent-audio")
     private var player: AVAudioPlayer?
+    private var check: DispatchSourceTimer?
     private var observer: NSObjectProtocol?
+    private var wanted = false
+    private var failures = 0
 
     private init() {}
 
+    /// Ce fichier sert aussi au moteur, qui a son propre journal.
+    static var log: (String) -> Void = { _ in }
+
+    /// Lu depuis n'importe quel fil, pour le journal.
+    private(set) var state = "arrêté"
+
     func start() {
-        // Jamais depuis le fil appelant : ouvrir la session audio peut prendre du temps, et figerait l'écran
         queue.async { [self] in
-            guard player == nil else { return }
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try session.setActive(true)
-                let player = try AVAudioPlayer(data: Self.silentWAV())
-                player.numberOfLoops = -1
-                player.volume = 0
-                player.prepareToPlay()
-                guard player.play() else {
-                    throw NSError(domain: "LoopCtrlAudio", code: 1,
-                                  userInfo: [NSLocalizedDescriptionKey: "AVAudioPlayer.play() returned false"])
-                }
-                self.player = player
-                if observer == nil {
-                    observer = NotificationCenter.default.addObserver(
-                        forName: AVAudioSession.interruptionNotification,
-                        object: session, queue: nil
-                    ) { [weak self] note in
-                        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                              AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-                        self?.queue.async {
-                            try? session.setActive(true)
-                            self?.player?.play()
-                        }
-                    }
-                }
-                Self.log.info("silent audio keep-alive started")
-            } catch {
-                Self.log.info("silent audio keep-alive failed: \(error.localizedDescription, privacy: .public)")
+            guard !wanted else { return }
+            wanted = true
+            failures = 0
+            play(because: nil)
+            // Après une remise à zéro du service audio, l'ancien lecteur ne jouera plus jamais
+            observer = NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { [weak self] _ in
+                self?.queue.async { self?.player = nil }
             }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(200))
+            timer.setEventHandler { [weak self] in
+                guard let self, self.wanted, self.player?.isPlaying != true else { return }
+                self.play(because: "il s'était arrêté")
+            }
+            timer.resume()
+            check = timer
         }
     }
 
     func stop() {
         queue.async { [self] in
+            guard wanted else { return }
+            wanted = false
+            check?.cancel()
+            check = nil
             player?.stop()
             player = nil
-            if let observer {
-                NotificationCenter.default.removeObserver(observer)
-                self.observer = nil
-            }
+            state = "arrêté"
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
             try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         }
     }
 
-    /// One second of 8 kHz, 16-bit mono silence with a WAV header.
+    private func play(because reason: String?) {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let player = try self.player ?? AVAudioPlayer(data: Self.silentWAV())
+            player.numberOfLoops = -1
+            // Pas zéro : à volume nul, iOS peut considérer que rien ne joue
+            player.volume = 0.01
+            player.prepareToPlay()
+            guard player.play() else { throw CocoaError(.featureUnsupported) }
+            self.player = player
+            failures = 0
+            state = "joue"
+            if let reason { Self.log("Son de maintien relancé : \(reason)") }
+        } catch {
+            failures += 1
+            state = "refusé"
+            if failures <= 3 { Self.log("Son de maintien refusé : \(error.localizedDescription)") }
+        }
+    }
+
+    /// Une seconde de silence, 8 kHz, 16 bits, mono.
     private static func silentWAV() -> Data {
-        let sampleRate: UInt32 = 8_000
-        let channels: UInt16 = 1
-        let bits: UInt16 = 16
-        let frames = sampleRate
-        let dataSize = frames * UInt32(channels) * UInt32(bits / 8)
+        let rate: UInt32 = 8_000, size = rate * 2
         var data = Data()
-        func le32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-        func le16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-        data.append(contentsOf: Array("RIFF".utf8))
-        le32(36 + dataSize)
-        data.append(contentsOf: Array("WAVEfmt ".utf8))
-        le32(16)
-        le16(1)
-        le16(channels)
-        le32(sampleRate)
-        le32(sampleRate * UInt32(channels) * UInt32(bits / 8))
-        le16(channels * bits / 8)
-        le16(bits)
-        data.append(contentsOf: Array("data".utf8))
-        le32(dataSize)
-        data.append(Data(count: Int(dataSize)))
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        data.append(contentsOf: Array("RIFF".utf8)); put(36 + size)
+        data.append(contentsOf: Array("WAVEfmt ".utf8)); put(UInt32(16))
+        put(UInt16(1)); put(UInt16(1)); put(rate); put(rate * 2); put(UInt16(2)); put(UInt16(16))
+        data.append(contentsOf: Array("data".utf8)); put(size)
+        data.append(Data(count: Int(size)))
         return data
     }
 }

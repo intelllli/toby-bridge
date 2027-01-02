@@ -3,7 +3,7 @@ import UIKit
 
 /// Réglages de Toby. Le jeton vit dans le trousseau, jamais dans les préférences.
 enum TobyConfig {
-    static let version = "3.4.0"
+    static let version = "3.5.0"
 
     private static let tokenAccount = "toby-relay-token"
     private static var defaults: UserDefaults { .standard }

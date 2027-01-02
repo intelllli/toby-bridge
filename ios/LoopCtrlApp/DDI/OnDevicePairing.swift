@@ -57,14 +57,33 @@ final class OnDevicePairing: ObservableObject {
     private var restarts = 0
     private var stopping = false
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private let location = TobyLocationAwake()
+    /// iOS a endormi Toby pendant l'appairage : le dire, au lieu de laisser l'écran faire semblant d'attendre.
+    @Published private(set) var sleptFor: Double?
 
-    private init() {}
+    private init() {
+        TobyBlackBox.onWake = { seconds in
+            Task { @MainActor in OnDevicePairing.shared.woke(after: seconds) }
+        }
+    }
+
+    /// iOS reprend pour de bon les connexions d'une app endormie : Réglages montre encore « Toby »,
+    /// mais plus personne ne répond. On repart donc d'une annonce neuve, sans rien demander.
+    private func woke(after seconds: Double) {
+        guard isRunning, !stopping else { return }
+        sleptFor = seconds
+        loopctrlLog("Pairing: starting over after sleeping")
+        if case .showPin = phase { Notice.withdraw(.pin); phase = .waiting }
+        restarts = 0
+        attempt?.cancel()
+    }
 
     func start() {
         guard Self.isSupported, !isRunning else { return }
         restarts = 0
         stopping = false
         denied = false
+        sleptFor = nil
         phase = .waiting
         Notice.prepare()
         stayAwake(true)
@@ -144,11 +163,13 @@ final class OnDevicePairing: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = on
         if on {
             SilentAudioKeepAlive.shared.start()
+            location.start()
             guard backgroundTask == .invalid else { return }
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "toby.appairage") { [weak self] in
                 MainActor.assumeIsolated { self?.endBackgroundTask() }
             }
         } else {
+            location.stop()
             // Le moteur, s'il tourne, partage cette session audio : on la lui laisse
             if !InProcessRunner.bootstrapped { SilentAudioKeepAlive.shared.stop() }
             endBackgroundTask()

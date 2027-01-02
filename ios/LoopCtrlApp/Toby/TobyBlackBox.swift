@@ -28,6 +28,9 @@ enum TobyBlackBox {
     private static var lastTick = now()
     private static var sentAt: Double?
     private static var captured = false
+    private static var awakeTicks = 0
+    /// Appelé quand iOS réveille Toby après l'avoir endormi, avec la durée. À régler au lancement.
+    static var onWake: ((Double) -> Void)?
     private static let frames = UnsafeMutablePointer<UInt>.allocate(capacity: 64)
 
     private static var library: URL { FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0] }
@@ -74,8 +77,8 @@ enum TobyBlackBox {
 
     private static func watch() {
         let center = NotificationCenter.default
-        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in box?.pointee.front = false }
-        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in box?.pointee.front = true }
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in box?.pointee.front = false; loopctrlLog("Toby passe derrière, son : \(SilentAudioKeepAlive.shared.state)") }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in box?.pointee.front = true; loopctrlLog("Toby revient devant") }
         center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { _ in box?.pointee.clean = true }
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + 0.5, repeating: 0.5, leeway: .milliseconds(50))
@@ -91,6 +94,15 @@ enum TobyBlackBox {
         defer { lastTick = t }
         box?.pointee.uptime = t - started
         box?.pointee.memory = footprint()
+        if t - lastTick > 3.5 {
+            loopctrlLog("⚠️ Endormi par iOS pendant \(Int(t - lastTick)) s")
+            onWake?(t - lastTick)
+        }
+        // La preuve, dans le journal, que Toby tient pendant que Réglages est devant
+        if box?.pointee.pairing == true, box?.pointee.front == false {
+            awakeTicks += 1
+            if awakeTicks % 10 == 0 { loopctrlLog("Éveillé derrière depuis \(awakeTicks / 2) s, son : \(SilentAudioKeepAlive.shared.state)") }
+        } else { awakeTicks = 0 }
         // iOS nous avait endormis : ce temps-là ne compte pas
         if t - lastTick > 2, let sent = sentAt { sentAt = sent + (t - lastTick) }
         if let sent = sentAt {

@@ -250,6 +250,10 @@ struct TobyHomeView: View {
             Button("Relais") { showRelay = true }.buttonStyle(W98ButtonStyle())
             Button("Changer le jeton") { confirmRenew = true }.buttonStyle(W98ButtonStyle())
             Button("Préparation de l'iPhone") { showSetup = true }.buttonStyle(W98ButtonStyle()).disabled(mounter.isRunning)
+            Button(copied == "journal" ? "Journal copié" : "Copier le journal") {
+                UIPasteboard.general.string = TobyCrash.journal()
+                flash("journal")
+            }.buttonStyle(W98ButtonStyle())
             Button("Réglages du moteur") { showEngine = true }.buttonStyle(W98ButtonStyle())
             if TobyHost.isGuest {
                 Text("Toby tourne dans LiveContainer : si tu y ouvres une autre app, Toby s'arrête.")

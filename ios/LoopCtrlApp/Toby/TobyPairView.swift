@@ -6,11 +6,21 @@ struct TobyPairView: View {
     @ObservedObject private var pairing = OnDevicePairing.shared
     @State private var picking = false
     @State private var importError: String?
+    @State private var copied = false
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
                 W98Window(title: "Appairer cet iPhone") { content }
+                if pairing.phase != .paired {
+                    W98Window(title: "Ça bloque ?") {
+                        text("Copie le journal et envoie-le à Claude : il dit ce que Toby faisait. Il ne contient ni jeton, ni code.")
+                        Button(copied ? "Journal copié" : "Copier le journal") {
+                            UIPasteboard.general.string = TobyCrash.journal()
+                            copied = true
+                        }.buttonStyle(W98ButtonStyle())
+                    }
+                }
                 if !pairing.isRunning, pairing.phase != .paired {
                     W98Window(title: "J'ai déjà un fichier d'appairage") {
                         Button("Importer un fichier") { picking = true }.buttonStyle(W98ButtonStyle())
@@ -39,7 +49,8 @@ struct TobyPairView: View {
         case .idle:
             if OnDevicePairing.isSupported {
                 text("Ton iPhone va donner à Toby la permission de l'utiliser. Ça se fait une seule fois.")
-                text("Si l'iPhone demande l'accès au réseau local et aux notifications, touche Autoriser.")
+                text("L'iPhone va te demander le réseau local, les notifications et la position : autorise les trois.")
+                text("La position sert seulement à empêcher iOS d'endormir Toby pendant que tu es dans Réglages. Toby ne la lit pas et ne l'envoie pas.")
                 begin("Commencer l'appairage")
             } else {
                 text("Il faut iOS 27 pour appairer l'iPhone sans ordinateur. Avant, importe un fichier d'appairage.")
@@ -53,6 +64,9 @@ struct TobyPairView: View {
             text("Toby se prépare… Si l'iPhone demande l'accès au réseau local, touche Autoriser.")
             stop
         case .waiting:
+            if let slept = pairing.sleptFor {
+                text("iOS avait endormi Toby pendant \(Int(slept)) s. Il est réveillé : ferme Réglages, rouvre-les et touche « \(OnDevicePairing.hostName) ».", color: W98.bad)
+            }
             text("Toby est prêt. À toi :", bold: true)
             line("1", "Ouvre Réglages, puis Confidentialité et sécurité, puis Mode développeur.")
             line("2", "Descends et touche « \(OnDevicePairing.hostName) ».")

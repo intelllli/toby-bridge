@@ -22,6 +22,8 @@ struct LoopCtrlApp: App {
         // that crashes before the user does anything.
         TobyCrash.install()
         loopctrlLog("App launched")
+        SilentAudioKeepAlive.log = { loopctrlLog($0) }
+        _ = OnDevicePairing.shared   // écoute les réveils dès le départ
         #if targetEnvironment(simulator)
         if let last = TobyCrash.previous { loopctrlLog("Dernière fermeture : " + last.split(separator: "\n").dropFirst().prefix(14).joined(separator: "\n")) }
         #endif
