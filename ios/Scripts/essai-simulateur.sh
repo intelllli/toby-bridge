@@ -75,7 +75,9 @@ journaux | grep "10.7.0.1:61234 → reachable" > /dev/null; verdict "port 61234 
 kill $FAUX
 
 dit "Rapport de fermeture"
-lance -TobyEssai plantage; sleep 5; lance; sleep 6; photo 5-rapport
+lance -TobyEssai plantage; attends 20 eval '! vivant "$ID"'; vivant "$ID" && echo "RATÉ  le plantage voulu n'a pas eu lieu"
+head -12 "$(xcrun simctl get_app_container "$SIM" "$ID" data)/Library/toby-crash.txt"; grep -q "^S" "$(xcrun simctl get_app_container "$SIM" "$ID" data)/Library/toby-crash.txt"; verdict "cause du plantage notée" $?
+lance; sleep 6; photo 5-rapport
 vivant "$ID"; verdict "redémarre après une fermeture brutale" $?
 tue() { kill -9 "$(borne 20 xcrun simctl spawn "$SIM" launchctl list | grep "$ID" | awk '{print $1}' | head -1)"; sleep 2; }
 lance -TobyEssai fige; sleep 12; tue; lance; sleep 4; journaux | grep -A12 "Dernière fermeture : FIGÉ" | tail -13; photo 6-fige

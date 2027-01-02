@@ -122,33 +122,37 @@ enum TobyBlackBox {
         return result == KERN_SUCCESS ? Int32(clamping: info.phys_footprint / 1_048_576) : 0
     }
 
+    /// Remonte la pile d'un fil arrêté. N'alloue rien et ne lit que par le noyau : utilisable dans un plantage.
+    static func walk(pc: UInt, lr: UInt, fp start: UInt, into frames: UnsafeMutablePointer<UInt>) -> Int {
+        frames[0] = pc & 0x7F_FFFF_FFFF
+        frames[1] = lr & 0x7F_FFFF_FFFF
+        var depth = 2, fp = start, pair: (UInt, UInt) = (0, 0)
+        while depth < 64, fp != 0, fp & 7 == 0 {
+            var got: vm_size_t = 0
+            let ok = withUnsafeMutablePointer(to: &pair) {
+                vm_read_overwrite(mach_task_self_, vm_address_t(fp), 16, vm_address_t(UInt(bitPattern: $0)), &got)
+            }
+            guard ok == KERN_SUCCESS, pair.1 != 0, pair.0 > fp else { break }
+            frames[depth] = pair.1 & 0x7F_FFFF_FFFF
+            depth += 1
+            fp = pair.0
+        }
+        return depth
+    }
+
     /// Note ce que fait le fil principal. Rien ne doit allouer entre l'arrêt et la reprise du fil.
     private static func capture(after seconds: Double) {
         #if arch(arm64)
         let frames = Self.frames, mainThread = Self.mainThread
         var state = arm_thread_state64_t()
         var size = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<natural_t>.size)
-        var pair: (UInt, UInt) = (0, 0)
         var depth = 0
         guard thread_suspend(mainThread) == KERN_SUCCESS else { return }
         let read = withUnsafeMutablePointer(to: &state) {
             $0.withMemoryRebound(to: natural_t.self, capacity: Int(size)) { thread_get_state(mainThread, 6, $0, &size) }
         }
         if read == KERN_SUCCESS {
-            frames[0] = UInt(state.__pc) & 0x7F_FFFF_FFFF
-            frames[1] = UInt(state.__lr) & 0x7F_FFFF_FFFF
-            depth = 2
-            var fp = UInt(state.__fp)
-            while depth < 64, fp != 0, fp & 7 == 0 {
-                var got: vm_size_t = 0
-                let ok = withUnsafeMutablePointer(to: &pair) {
-                    vm_read_overwrite(mach_task_self_, vm_address_t(fp), 16, vm_address_t(UInt(bitPattern: $0)), &got)
-                }
-                guard ok == KERN_SUCCESS, pair.1 != 0, pair.0 > fp else { break }
-                frames[depth] = pair.1 & 0x7F_FFFF_FFFF
-                depth += 1
-                fp = pair.0
-            }
+            depth = walk(pc: UInt(state.__pc), lr: UInt(state.__lr), fp: UInt(state.__fp), into: frames)
         }
         thread_resume(mainThread)
         var lines = [String(format: "--- fil principal, bloqué depuis %.1f s ---", seconds)]
@@ -161,6 +165,7 @@ enum TobyBlackBox {
             let name = info.dli_sname.map { String(cString: $0).prefix(90) } ?? ""
             lines.append("\(image) +0x\(String(frames[i] - UInt(bitPattern: base), radix: 16)) \(name)")
         }
+        loopctrlLog(lines.joined(separator: "\n"))
         try? (lines.joined(separator: "\n") + "\n").write(to: stallURL, atomically: false, encoding: .utf8)
         #endif
     }

@@ -10,7 +10,7 @@ journaux() { cat "$(donnees)"/Library/Logs/LoopCtrl/*.log 2>/dev/null; }
 port() { journaux | grep -o "published, port [0-9]*" | tail -1 | grep -o "[0-9]*$"; }
 attends() { until [ -e "$R/$1" ]; do sleep 0.3; done; }
 (
-    attends 1-coupe; "$FAUX" "$(port)" /dev/null coupe > "$R/coupe.txt" 2>&1; touch "$R/1-fait"
+    attends 1-coupe; "$FAUX" "$(port)" /dev/null coupe > "$R/coupe.txt" 2>&1; sleep 5; "$FAUX" "$(port)" /dev/null lache >> "$R/coupe.txt" 2>&1; touch "$R/1-fait"
     attends 2-appaire; "$FAUX" "$(port)" "$R/code" > "$R/appaire.txt" 2>&1 & F=$!
     until grep -q "code demandé" "$R/appaire.txt" 2>/dev/null; do kill -0 $F 2>/dev/null || break; sleep 0.3; done; touch "$R/2-connecte"
     attends 3-tape; cp "$(donnees)/Library/essai-code.txt" "$R/code"; wait $F
@@ -22,6 +22,7 @@ kill $VEILLE 2>/dev/null; cat "$R"/coupe.txt "$R"/appaire.txt 2>/dev/null
 for f in "$R"/*.png; do [ -e "$f" ] && "$LIRE" "$f" && sips -Z 1100 "$f" --out "$OUT/$(basename "$f")" > /dev/null 2>&1; done
 journaux > "$OUT/$NOM-journal.txt"; grep -i "pairing" "$OUT/$NOM-journal.txt" | tail -14
 echo "    plus long blocage de l'écran : $(grep -o "Blocage de l'écran : [0-9]*" "$OUT/$NOM-journal.txt" | grep -o "[0-9]*$" | sort -n | tail -1) ms"
+grep -E "App launched|Blocage de l'écran" "$OUT/$NOM-journal.txt" | head -12; grep -A28 -e "--- fil principal" "$OUT/$NOM-journal.txt" | head -60
 LONG="$(grep -o "Blocage de l'écran : [0-9]*" "$OUT/$NOM-journal.txt" | grep -o "[0-9]*$" | sort -n | tail -1)"
 [ "${LONG:-0}" -lt 2000 ] || { echo "RATÉ  $NOM : l'écran s'est figé"; exit 1; }
 grep -q "APPAIRÉ" "$R/appaire.txt" 2>/dev/null && [ $CODE = 0 ]

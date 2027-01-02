@@ -36,7 +36,7 @@ final class OnDevicePairing: ObservableObject {
             TobyBlackBox.pairing = isRunning
             #if targetEnvironment(simulator)
             // Le faux iPhone de Scripts/essai-simulateur.sh lit le code ici
-            if case .showPin(let pin) = phase { try? pin.write(toFile: NSHomeDirectory() + "/Library/essai-code.txt", atomically: true, encoding: .utf8) }
+            if case .showPin(let pin) = phase { try? pin.write(to: FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("essai-code.txt"), atomically: true, encoding: .utf8) }
             #endif
             if case .showPin = phase { loopctrlLog("Pairing phase → code shown") } else { loopctrlLog("Pairing phase → \(phase)") }
         }

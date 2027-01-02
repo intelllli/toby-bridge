@@ -1,6 +1,6 @@
-// faux-iphone PORT FICHIER_CODE [coupe]
+// faux-iphone PORT FICHIER_CODE [coupe|lache]
 // Attend que le code à 6 chiffres soit écrit dans FICHIER_CODE, puis termine l'appairage.
-// « coupe » : se connecte et raccroche aussitôt, comme un essai raté.
+// « coupe » : se connecte et raccroche aussitôt ; « lache » : raccroche après la poignée de main.
 use idevice::remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocket};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ async fn main() {
     let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "iPhone d'essai");
     client.attempt_pair_verify().await.expect("poignée de main");
     println!("poignée de main faite");
+    if args.get(3).is_some_and(|a| a == "lache") { return println!("lâché"); }
     let mut file = RpPairingFile::generate("iPhone d'essai");
     let path = args[2].clone();
     let result = client.pair(&mut file, || {

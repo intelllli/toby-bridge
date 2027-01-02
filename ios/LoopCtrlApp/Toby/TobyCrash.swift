@@ -4,7 +4,7 @@ import UIKit
 
 private var crashFile: Int32 = -1
 private var nextExceptionHandler: (@convention(c) (AnyObject?) -> Void)?
-private let crashFrames = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 96)
+private let crashFrames = UnsafeMutablePointer<UInt>.allocate(capacity: 96)
 
 /// Garde la raison d'une fermeture brutale, pour la relire au lancement suivant.
 enum TobyCrash {
@@ -17,7 +17,7 @@ enum TobyCrash {
         let stopped = TobyBlackBox.open()
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         if !text.isEmpty || stopped != nil { previous = report([text, stopped ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")) }
-        crashFrames.initialize(repeating: nil, count: 96)
+        crashFrames.initialize(repeating: 0, count: 96)
         crashFile = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         guard crashFile >= 0 else { return }
         watchExceptions()
@@ -28,11 +28,17 @@ enum TobyCrash {
         sigaltstack(&spare, nil)
         for code in [SIGABRT, SIGILL, SIGTRAP, SIGSEGV, SIGBUS, SIGFPE] {
             var action = sigaction()
-            action.sa_flags = SA_ONSTACK
-            action.__sigaction_u.__sa_handler = { code in
+            action.sa_flags = SA_ONSTACK | SA_SIGINFO
+            action.__sigaction_u.__sa_sigaction = { code, _, context in
                 var line: (UInt8, UInt8, UInt8, UInt8) = (83, UInt8(48 + code / 10), UInt8(48 + code % 10), 10)   // « S06 »
                 withUnsafeBytes(of: &line) { _ = write(crashFile, $0.baseAddress, 4) }
-                backtrace_symbols_fd(crashFrames, backtrace(crashFrames, 96), crashFile)
+                #if arch(arm64)
+                // Sur la pile de secours, backtrace() ne voit rien : on part des registres du fil qui a planté
+                if let state = context?.assumingMemoryBound(to: ucontext_t.self).pointee.uc_mcontext?.pointee.__ss {
+                    let depth = TobyBlackBox.walk(pc: UInt(state.__pc), lr: UInt(state.__lr), fp: UInt(state.__fp), into: crashFrames)
+                    backtrace_symbols_fd(UnsafeRawPointer(crashFrames).assumingMemoryBound(to: UnsafeMutableRawPointer?.self), Int32(depth), crashFile)
+                }
+                #endif
                 signal(code, SIG_DFL)
                 raise(code)
             }
