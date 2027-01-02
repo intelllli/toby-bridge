@@ -40,6 +40,8 @@ workflows:
           set -e
           Scripts/package-release.sh "$PWD/release"
           unzip -l release/Toby.ipa > contenu.txt
+          # Un nom par version : sinon l'iPhone les range en « Toby.ipa 2 », que LiveContainer refuse
+          mv release/Toby.ipa "release/Toby-$(sed -n 's/.*static let version = "\(.*\)"/\1/p' LoopCtrlApp/Toby/TobyConfig.swift).ipa"
           grep -q "PlugIns/LoopCtrlUITests.xctest/" contenu.txt
           grep -q "toby98.ttf" contenu.txt
           ! grep -q "debug.dylib" contenu.txt
@@ -49,7 +51,7 @@ workflows:
         script: perl -e 'alarm 2100; exec @ARGV' Scripts/essai-simulateur.sh "$PWD/captures" < /dev/null
         ignore_failure: true
     artifacts:
-      - release/Toby.ipa
+      - release/Toby-*.ipa
       - symboles.zip
       - captures/*.png
       - captures/*.txt
